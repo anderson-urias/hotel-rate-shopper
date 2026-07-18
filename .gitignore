@@ -21,6 +21,7 @@ ENV/
 *.xls
 *.xlsx
 *.jsonl
+*.json
 *.parquet
 *.db
 
