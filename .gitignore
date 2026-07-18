@@ -1,0 +1,58 @@
+# Python virtual envs
+.venv/
+venv/
+env/
+ENV/
+
+# VS Code / IDE
+.vscode/
+
+# Streamlit (config & secrets)
+.streamlit/
+.streamlit/secrets.toml
+
+# Dados / artefatos gerados (ETL, modelos, outputs)
+/data/
+/data_bronze
+/data_silver
+/data_gold
+*.csv
+*.tsv
+*.xls
+*.xlsx
+*.jsonl
+*.parquet
+*.db
+
+# Logs
+*.log
+logs/
+
+# Python build / cache / test
+*.pyc
+*.pyo
+.Python
+build/
+dist/
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.cache/
+__pycache__/
+
+# Jupyter
+.ipynb_checkpoints/
+
+# Secrets / keys
+.env
+*.pem
+*.key
+secrets.toml
+credentials.json
+aws_credentials
+google-credentials.json
+.env.local
+
+# OS files
+.DS_Store
+Thumbs.db
