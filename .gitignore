@@ -24,6 +24,7 @@ ENV/
 *.json
 *.parquet
 *.db
+*.html
 
 # Logs
 *.log
