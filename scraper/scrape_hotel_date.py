@@ -1,5 +1,5 @@
 from rebrowser_playwright.async_api import async_playwright
-import extractor as extractor
+from scraper.extractor import localizar_tabela_de_quartos, tem_indicativo_sem_vaga, extrair_config_camas, extrair_max_pessoas, tem_desconto_genius, extrair_preco, extrair_texto_por_test_id
 import asyncio
 import random
 import json
@@ -32,7 +32,6 @@ async def scrape_hotel_date(context, hotel_url) -> dict:
     Args:
         context: O contexto do navegador.
         hotel_url (str): A URL do hotel.
-        target_date (str): A data alvo no formato 'YYYY-MM-DD'.
     Returns:
         dict: Um dicionário contendo os dados raspados do hotel.
     """
@@ -61,10 +60,10 @@ async def scrape_hotel_date(context, hotel_url) -> dict:
     # ✅ Seguro - só dorme, sem executar JS
     await asyncio.sleep(random.uniform(3, 5))
     
-    tabela = await extractor.localizar_tabela_de_quartos(page)
+    tabela = await localizar_tabela_de_quartos(page)
 
     if tabela is None:
-            if await extractor.tem_indicativo_sem_vaga(page):
+            if await tem_indicativo_sem_vaga(page):
                 print("🚫 Hotel sem disponibilidade para as datas pesquisadas.")
                 await page.close()
                 sem_vaga_json = json.dumps([{"sem_vaga": True}], ensure_ascii=False, indent=2)
@@ -122,26 +121,26 @@ async def scrape_hotel_date(context, hotel_url) -> dict:
                 nome_link = rowheader.get_by_role("link").first
                 if await nome_link.count() > 0:
                     quarto_atual = (await nome_link.inner_text()).strip()
-                tipo_cama_atual, qtd_camas_atual, opcoes_cama_atual = await extractor.extrair_config_camas(rowheader)
+                tipo_cama_atual, qtd_camas_atual, opcoes_cama_atual = await extrair_config_camas(rowheader)
 
             # 👥 2. Quantidade de pessoas
-            max_pessoas = await extractor.extrair_max_pessoas(linha)
+            max_pessoas = await extrair_max_pessoas(linha)
 
             # 🥷 3. Desconto Genius
-            genius = await extractor.tem_desconto_genius(linha)
+            genius = await tem_desconto_genius(linha)
 
             # 💰 4. Preço
-            preco_inteiro = await extractor.extrair_preco(linha)
+            preco_inteiro = await extrair_preco(linha)
 
             # 🔄 5. Política de cancelamento
-            politica_cancelamento = await extractor.extrair_texto_por_test_id(linha, "cancellation-subtitle")
+            politica_cancelamento = await extrair_texto_por_test_id(linha, "cancellation-subtitle")
             cancelamento_gratis = any(
                 palavra in politica_cancelamento.lower()
                 for palavra in ["grátis", "sem taxas", "gratuito"]
             )
 
             # 💳 6. Política de pagamento
-            politica_pagamento = await extractor.extrair_texto_por_test_id(linha, "prepayment-subtitle")
+            politica_pagamento = await extrair_texto_por_test_id(linha, "prepayment-subtitle")
 
             # 🏗️ 7. Dicionário Unificado
             opcao_quarto = {
@@ -169,7 +168,7 @@ async def scrape_hotel_date(context, hotel_url) -> dict:
 
     await page.close()
     dados_finais_json = json.dumps(dados_finais, ensure_ascii=False, indent=2)
-    return dados_finais_json, html_rows_debug
+    return dados_finais_json
 
 if __name__ == "__main__":
     import asyncio
@@ -201,7 +200,7 @@ if __name__ == "__main__":
                 proxy_user=PROXY_USER,
                 proxy_pass=PROXY_PASS,
             )
-            scraped_data = await scrape_hotel_date(context, hotel_url, checkin_date)
+            scraped_data = await scrape_hotel_date(context, hotel_url)
             print("💾 Salvando dados estruturados em 'resultado_booking.json'...")
             try:
                 with open("resultado_booking.json", "w", encoding="utf-8") as f:

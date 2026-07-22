@@ -1,6 +1,3 @@
-from rebrowser_playwright.async_api import async_playwright
-import os
-
 # Retorna um contexto de navegador com ou sem proxy, dependendo dos parâmetros fornecidos.
 async def create_browser_context(
     playwright,
