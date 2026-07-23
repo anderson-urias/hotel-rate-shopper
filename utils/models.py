@@ -12,7 +12,6 @@ class ScanRequestPayload(pydantic.BaseModel):
     target_date: list[date]
     qtd_adults: int
     qtd_children: int
-    qtd_rooms: int
 
 
 class ScanResultItem(pydantic.BaseModel):
