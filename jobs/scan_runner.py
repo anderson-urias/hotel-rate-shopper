@@ -7,6 +7,8 @@ import logging
 import os
 import dotenv
 from datetime import timedelta
+from utils.callback import send_scan_results
+from utils.models import ScanCallbackPayload
 
 logger = logging.getLogger(__name__)
 dotenv.load_dotenv()
@@ -57,7 +59,7 @@ async def run_with_concurrency_limit(jobs, context, max_concurrent_jobs=3):
         checkout_date = job["checkout_date"]
         qtd_adults = job.get("qtd_adults", 2)
         qtd_children = job.get("qtd_children", 0)
-        qtd_rooms = job.get("qtd_rooms", 1)
+        qtd_rooms = 1
         async with semaphore:
             try:
                 hotel_url = build_hotel_url(hotel_id, target_date, checkout_date, qtd_adults, qtd_children, qtd_rooms)
@@ -66,7 +68,7 @@ async def run_with_concurrency_limit(jobs, context, max_concurrent_jobs=3):
                     "hotel_slug": hotel_id,
                     "target_date": target_date,
                     "status": "completed",
-                    "json": offers,
+                    "data": offers,
                 }
             except Exception as e:
                 logger.warning(f"Falha ao processar {hotel_id} / {target_date}: {e}")
@@ -74,7 +76,7 @@ async def run_with_concurrency_limit(jobs, context, max_concurrent_jobs=3):
                     "hotel_slug": hotel_id,
                     "target_date": target_date,
                     "status": "failed",
-                    "json": None,
+                    "data": None,
                     "error": str(e),
                 }
 
@@ -102,8 +104,9 @@ async def process_scan(scan_request):
         finally:
             await context.close()
 
-    #await send_scan_results(scan_request.scan_id, results)
-    return scan_request.scan_id, results
+    payload = ScanCallbackPayload(scan_id=scan_request.scan_id, data=results)
+    await send_scan_results(payload)
+    #return scan_request.scan_id, results
 
 # Funçao de teste para rodar o scan_runner.py de forma independente
 if __name__ == "__main__":
@@ -119,18 +122,12 @@ if __name__ == "__main__":
     # Exemplo de JSON de solicitação
     example_json = {
         "scan_id": "test_scan_001",
-        "hotel_ids": ["fenice-foz-do-iguacu", "dom-pedro-palace"],
-        "target_date": ["2026-09-01", "2026-09-02"],
+        "hotel_ids": ["pousada-tia-leonor", "vista-do-vale"],
+        "target_date": ["2026-09-02", "2026-09-03"],
         "qtd_adults": 2,
         "qtd_children": 0,
-        "qtd_rooms": 1,
     }
 
     scan_request = ScanRequest(**example_json)
     # Executa o processo de scan
-    scan_id, results = asyncio.run(process_scan(scan_request))
-    print(f"Scan ID: {scan_id}")
-    resultado_formatado = json.dumps(results, indent=2, default=str)
-
-    with open(f"scan_results_{scan_id}.json", "w") as f:
-        f.write(resultado_formatado)
+    asyncio.run(process_scan(scan_request))

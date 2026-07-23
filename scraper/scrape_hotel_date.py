@@ -2,7 +2,6 @@ from rebrowser_playwright.async_api import async_playwright
 from scraper.extractor import localizar_tabela_de_quartos, tem_indicativo_sem_vaga, extrair_config_camas, extrair_max_pessoas, tem_desconto_genius, extrair_preco, extrair_texto_por_test_id
 import asyncio
 import random
-import json
 
 def build_hotel_url(hotel_slug, checkin_date, checkout_date, qtd_adults, qtd_children, qtd_rooms) -> str:
     """
@@ -46,14 +45,12 @@ async def scrape_hotel_date(context, hotel_url) -> dict:
     try:
         await page.goto(hotel_url, wait_until="domcontentloaded", timeout=20000)
         print("✅ goto completou")
-        await page.wait_for_load_state("load", timeout=10000)
+        await page.wait_for_load_state("load", timeout=20000)
         print("✅ load state completou")
     except Exception as e:
         print(f"❌ Falha de navegação: {e}")
         await page.close()
-        erro_json = json.dumps([{"erro": str(e)}], ensure_ascii=False, indent=2)
-        await page.close()
-        return erro_json, []
+        return [{"erro": str(e)}]
     
     print("⏳ Aguardando a tabela de quartos carregar...")
 
@@ -66,14 +63,11 @@ async def scrape_hotel_date(context, hotel_url) -> dict:
             if await tem_indicativo_sem_vaga(page):
                 print("🚫 Hotel sem disponibilidade para as datas pesquisadas.")
                 await page.close()
-                sem_vaga_json = json.dumps([{"sem_vaga": True}], ensure_ascii=False, indent=2)
-                return sem_vaga_json, []
+                return [{"sem_vaga": True}]
             titulo = await page.title()
             print(f"❌ Nenhuma tabela de quartos encontrada. Título: {titulo!r}")
             await page.close()
-            erro_json = json.dumps([{"erro": "Nenhuma tabela de quartos encontrada"}], ensure_ascii=False, indent=2)
-            await page.close()
-            return erro_json, []
+            return [{"erro": "Nenhuma tabela de quartos encontrada"}]
     try:
         # a 1ª role="row" é o cabeçalho (thead); esperamos a 2ª existir,
         # ou seja, pelo menos uma linha de dados já renderizada
@@ -92,9 +86,7 @@ async def scrape_hotel_date(context, hotel_url) -> dict:
         elif "no rooms" in corpo.lower() or "sem disponibilidade" in corpo.lower():
             print("   -> Indício de falta de disponibilidade para as datas informadas.")
         await page.close()
-        erro_json = json.dumps([{"erro": "Tabela não apareceu em 15s"}], ensure_ascii=False, indent=2)
-        await page.close()
-        return erro_json, []
+        return [{"erro": "Tabela não apareceu em 15s"}]
     
     # primeira linha (índice 0) é o cabeçalho da <thead>; o resto são
     # as linhas de dados de cada opção de quarto/tarifa
@@ -167,12 +159,11 @@ async def scrape_hotel_date(context, hotel_url) -> dict:
             continue
 
     await page.close()
-    dados_finais_json = json.dumps(dados_finais, ensure_ascii=False, indent=2)
-    return dados_finais_json
+    return dados_finais
 
 if __name__ == "__main__":
     import asyncio
-    from browser import create_browser_context
+    from scraper.browser import create_browser_context
     import os
     from datetime import date, timedelta
     import dotenv
@@ -204,12 +195,13 @@ if __name__ == "__main__":
             print("💾 Salvando dados estruturados em 'resultado_booking.json'...")
             try:
                 with open("resultado_booking.json", "w", encoding="utf-8") as f:
-                    f.write(scraped_data[0])  # Salva apenas os dados estruturados, não o debug HTML
+                    import json
+                    f.write(json.dumps(scraped_data, ensure_ascii=False, indent=2))
                     print("✅ Dados salvos com sucesso.")
             except Exception as e:
                 print(f"❌ Falha ao salvar o arquivo: {e}")
             await context.close()
-
+            """
             print("💾 Salvando HTML das linhas da tabela em 'debug_linhas_tabela.html'...")
             try:
                 with open("debug_linhas_tabela.html", "w", encoding="utf-8") as f:
@@ -217,4 +209,5 @@ if __name__ == "__main__":
                     print("✅ HTML salvo com sucesso.")
             except Exception as e:
                 print(f"❌ Falha ao salvar o HTML: {e}")
+            """
     asyncio.run(main())
