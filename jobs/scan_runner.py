@@ -3,24 +3,26 @@ from rebrowser_playwright.async_api import async_playwright
 from scraper.browser import create_browser_context
 from scraper.scrape_hotel_date import scrape_hotel_date
 from scraper.scrape_hotel_date import build_hotel_url
-import logging
+from utils.logger import get_logger
 import os
 import dotenv
 from datetime import timedelta
 from utils.callback import send_scan_results
 from utils.models import ScanCallbackPayload
+import time
 
-logger = logging.getLogger(__name__)
+logger = get_logger(__name__)
+
 dotenv.load_dotenv()
-PROXY_SERVER = os.getenv("PROXY_SERVER", "http://gw.dataimpulse.com:823")  # Ajuste o host e a porta de acordo com o seu painel
+
+PROXY_SERVER = os.getenv("PROXY_SERVER", "http://gw.dataimpulse.com:823")
 PROXY_USER = os.getenv("PROXY_USER")
 PROXY_PASS = os.getenv("PROXY_PASS")
+MAX_CONCURRENT_JOBS = int(os.getenv("MAX_CONCURRENT_JOBS", 3))
+
 
 def build_job_list(request_scan_json):
-    """
-    Constrói uma lista de trabalhos a partir do JSON de solicitação.
-    Cada trabalho é um dicionário contendo hotel_id, target_date e checkout_date.
-    """
+    """Constrói a lista de trabalhos."""
     hotel_ids = request_scan_json.get("hotel_ids")
     target_dates = request_scan_json.get("target_date")
     qtd_adults = request_scan_json.get("qtd_adults", 2)
@@ -40,39 +42,51 @@ def build_job_list(request_scan_json):
             })
     return jobs
 
-async def run_with_concurrency_limit(jobs, context, max_concurrent_jobs=3):
-    """
-    Executa os jobs de scraping (hotel, data) com concorrência limitada,
-    reaproveitando o MESMO context (e portanto o mesmo browser) recebido
-    de fora. Não abre nem fecha browser aqui — isso é responsabilidade
-    de process_scan().
-
-    Cada job roda isolado: se scrape_hotel_date() levantar exceção, essa
-    função captura e devolve um resultado com status "failed", sem
-    derrubar o restante do gather.
-    """
+# Modificado: Adicionado scan_id nos parâmetros para envio do Callback
+async def run_with_concurrency_limit(scan_id, jobs, context, max_concurrent_jobs=3):
     semaphore = asyncio.Semaphore(max_concurrent_jobs)
+    
+    # Adicionado: Controle de estado para o front-end
+    total_jobs = len(jobs)
+    completed_jobs = 0 
 
     async def run_job(job):
+        nonlocal completed_jobs # Permite alterar a variável do escopo acima
+        
         hotel_id = job["hotel_id"]
         target_date = job["target_date"]
         checkout_date = job["checkout_date"]
         qtd_adults = job.get("qtd_adults", 2)
         qtd_children = job.get("qtd_children", 0)
-        qtd_rooms = 1
+        qtd_rooms = job.get("qtd_rooms", 1)
+        
+        result_item = None
+
         async with semaphore:
             try:
                 hotel_url = build_hotel_url(hotel_id, target_date, checkout_date, qtd_adults, qtd_children, qtd_rooms)
-                offers = await scrape_hotel_date(context, hotel_url)
-                return {
+                offers = await asyncio.wait_for(
+                    scrape_hotel_date(context, hotel_url),
+                    timeout=90
+                )
+                result_item = {
                     "hotel_slug": hotel_id,
                     "target_date": target_date,
                     "status": "completed",
                     "data": offers,
                 }
+            except asyncio.TimeoutError:
+                logger.warning(f"Timeout ao processar {hotel_id} / {target_date} (job travado)")
+                result_item = {
+                    "hotel_slug": hotel_id,
+                    "target_date": target_date,
+                    "status": "failed",
+                    "data": None,
+                    "error": "timeout: operação excedeu o tempo limite",
+                }
             except Exception as e:
                 logger.warning(f"Falha ao processar {hotel_id} / {target_date}: {e}")
-                return {
+                result_item = {
                     "hotel_slug": hotel_id,
                     "target_date": target_date,
                     "status": "failed",
@@ -80,16 +94,31 @@ async def run_with_concurrency_limit(jobs, context, max_concurrent_jobs=3):
                     "error": str(e),
                 }
 
+        # STREAMING: Atualiza os contadores e notifica imediatamente o callback
+        completed_jobs += 1
+        is_completed = (completed_jobs == total_jobs)
+
+        payload = ScanCallbackPayload(
+            scan_id=scan_id,
+            result=[result_item],
+            progress_current=completed_jobs,
+            progress_total=total_jobs,
+            is_completed=is_completed
+        )
+
+        # Dispara o dado no momento exato em que finaliza essa combinação
+        await send_scan_results(payload)
+
+        return result_item
+
     tasks = [run_job(job) for job in jobs]
     return await asyncio.gather(*tasks)
 
 
 async def process_scan(scan_request):
-    """
-    Orquestra o ciclo de vida completo de um scan: monta a lista de jobs,
-    abre o browser UMA vez, delega a execução para run_with_concurrency_limit,
-    garante o fechamento do browser, e envia o resultado final via callback.
-    """
+    inicio = time.time()
+    logger.info(f"🚀 Scan {scan_request.scan_id} iniciado")
+
     jobs = build_job_list(scan_request.model_dump())
 
     async with async_playwright() as p:
@@ -99,14 +128,20 @@ async def process_scan(scan_request):
                 proxy_user=PROXY_USER,
                 proxy_pass=PROXY_PASS,
             )
+        
+        # Modificado: Passando o scan_id como primeiro parâmetro
+        results = await run_with_concurrency_limit(scan_request.scan_id, jobs, context, MAX_CONCURRENT_JOBS)
+        
         try:
-            results = await run_with_concurrency_limit(jobs, context, max_concurrent_jobs=3)
-        finally:
-            await context.close()
+            await asyncio.wait_for(context.close(), timeout=15)
+        except asyncio.TimeoutError:
+            logger.warning("context.close() não respondeu em 15s — seguindo mesmo assim.")
+        except Exception as e:
+            logger.warning(f"Erro ao fechar o contexto: {e}")
+    
+    duracao = time.time() - inicio
+    logger.info(f"✅ Scan {scan_request.scan_id} concluído em {duracao:.1f}s")
 
-    payload = ScanCallbackPayload(scan_id=scan_request.scan_id, data=results)
-    await send_scan_results(payload)
-    #return scan_request.scan_id, results
 
 # Funçao de teste para rodar o scan_runner.py de forma independente
 if __name__ == "__main__":
@@ -122,8 +157,8 @@ if __name__ == "__main__":
     # Exemplo de JSON de solicitação
     example_json = {
         "scan_id": "test_scan_001",
-        "hotel_ids": ["pousada-tia-leonor", "vista-do-vale"],
-        "target_date": ["2026-09-02", "2026-09-03"],
+        "hotel_ids": ["vista-do-vale", "dom-pedro-palace"],
+        "target_date": ["2026-10-03", "2026-10-04"],
         "qtd_adults": 2,
         "qtd_children": 0,
     }

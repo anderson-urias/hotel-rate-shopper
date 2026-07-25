@@ -1,11 +1,11 @@
 import os
 import asyncio
 from httpx import AsyncClient
-import logging
+from utils.logger import get_logger
+
+logger = get_logger(__name__)
 
 MAX_RETRIES = 3
-
-logger = logging.getLogger(__name__)
 
 async def send_scan_results(scan_callback_payload):
     """

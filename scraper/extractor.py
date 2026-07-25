@@ -1,5 +1,8 @@
 import re
 import asyncio
+from utils.logger import get_logger
+
+logger = get_logger(__name__)
 
 async def localizar_tabela_de_quartos(page):
     candidatos_por_nome = [
@@ -16,8 +19,7 @@ async def localizar_tabela_de_quartos(page):
             return tabela
         except Exception:
             pass
-
-    print("⚠️ Tabela não encontrada por role+nome acessível; tentando fallback por #hprt-table...")
+    logger.warning("Tabela de quartos não encontrada por role+nome acessível; tentando fallback por #hprt-table")
     tabela_legada = page.locator("#hprt-table")
     try:
         await tabela_legada.wait_for(state="attached", timeout=6000)
@@ -126,12 +128,12 @@ async def extrair_preco(linha):
         try:
             preco_bruto = await linha.get_attribute("data-hotel-rounded-price")
             if preco_bruto:
-                print(f"💰 Preço extraído (tentativa {tentativa+1}): {preco_bruto}")
+                logger.info(f"💰 Preço extraído (tentativa {tentativa+1}): {preco_bruto}")
                 return int(preco_bruto)
             return None
         except Exception as e:
             if "context was destroyed" in str(e).lower() and tentativa < max_tentativas - 1:
-                print(f"♻️ Contexto destruído, aguardando e tentando novamente...")
+                logger.warning(f"♻️ Contexto destruído, aguardando e tentando novamente...")
                 await asyncio.sleep(2)
                 continue
             raise

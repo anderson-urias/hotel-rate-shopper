@@ -1,46 +1,36 @@
-"""
-Configuração centralizada de logging para toda a pipeline.
-Garante padronização de formato, emojis e estrutura de mensagens.
-"""
-
 import logging
+import os
+import sys
 
 
-def setup_logger(name: str, level=logging.INFO) -> logging.Logger:
+def setup_logging():
     """
-    Configura um logger padronizado com formatter e handlers.
-    
-    Args:
-        name: Nome do logger (ex: "pipeline.load.setup")
-        level: Nível de log (padrão: INFO)
-    
-    Returns:
-        Logger configurado e pronto para uso
+    Configuração única de logging estruturado para toda a aplicação.
+    Deve ser chamada uma vez, no início do processo (main.py e no bloco
+    __main__ de scan_runner.py, quando rodado isoladamente).
     """
-    logger = logging.getLogger(name)
-    
-    # Limpar handlers anteriores se existirem
-    if logger.handlers:
-        logger.handlers.clear()
-    
-    # Configurar nível
-    logger.setLevel(level)
-    
-    # Handler para stdout (console)
-    handler = logging.StreamHandler()
-    handler.setLevel(level)
-    
-    # Formatter padronizado: timestamp | LEVEL | mensagem
-    formatter = logging.Formatter(
-        "%(asctime)s | %(levelname)-8s | %(message)s",
-        datefmt="%Y-%m-%d %H:%M:%S"
+    log_level = os.getenv("LOG_LEVEL", "INFO").upper()
+
+    logging.basicConfig(
+        level=log_level,
+        format="%(asctime)s | %(levelname)-8s | %(name)s | %(message)s",
+        datefmt="%Y-%m-%d %H:%M:%S",
+        handlers=[
+            logging.StreamHandler(sys.stdout),
+        ],
+        force=True,  # garante que reconfigura mesmo se algo já chamou basicConfig antes
     )
-    handler.setFormatter(formatter)
-    
-    # Adicionar handler ao logger
-    logger.addHandler(handler)
-    
-    # Evitar propagação para root logger (evita logs duplicados)
-    logger.propagate = False
-    
-    return logger
+
+    # Bibliotecas de terceiros tendem a ser muito verbosas em DEBUG/INFO;
+    # sobe o nível delas especificamente para não poluir o log do projeto.
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+    logging.getLogger("httpcore").setLevel(logging.WARNING)
+    logging.getLogger("asyncio").setLevel(logging.WARNING)
+
+
+def get_logger(name):
+    """
+    Retorna um logger nomeado por módulo — usar sempre com __name__
+    no ponto de chamada, para o log identificar de onde veio.
+    """
+    return logging.getLogger(name)

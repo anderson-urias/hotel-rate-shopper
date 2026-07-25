@@ -1,0 +1,19 @@
+# --- Framework web e servidor ---
+fastapi
+uvicorn[standard]
+
+# --- Scraping / automação de navegador ---
+# Versão com patches de stealth (evita padrões de detecção do Playwright puro)
+rebrowser-playwright
+
+# --- Validação de dados (payloads de entrada/saída da API) ---
+pydantic
+
+# --- Cliente HTTP assíncrono (usado no callback.py para enviar resultados) ---
+httpx
+
+# --- Variáveis de ambiente (.env) ---
+python-dotenv
+
+# --- Rate limiting dos endpoints ---
+slowapi

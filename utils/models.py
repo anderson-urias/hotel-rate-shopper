@@ -24,4 +24,7 @@ class ScanResultItem(pydantic.BaseModel):
 
 class ScanCallbackPayload(pydantic.BaseModel):
     scan_id: str
-    data: list[ScanResultItem]
+    result: list[ScanResultItem]
+    progress_current: int
+    progress_total: int
+    is_completed: bool

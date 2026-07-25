@@ -1,0 +1,57 @@
+steps:
+  # - name: 'python:3.14-slim'
+  #   id: '1. Executar Testes Automatizados (Pytest)'
+  #   entrypoint: 'bash'
+  #   args:
+  #     - '-c'
+  #     - |
+  #       pip install -r requirements.txt
+  #       pytest tests/ -v
+
+  - name: 'gcr.io/cloud-builders/docker'
+    id: '1. Construir Imagem Docker do Rate Shopper'
+    args: [
+      'build',
+      '-t', '${_REGION}-docker.pkg.dev/$PROJECT_ID/${_REPO_NAME}/${_API_IMAGE_NAME}:$SHORT_SHA',
+      '-t', '${_REGION}-docker.pkg.dev/$PROJECT_ID/${_REPO_NAME}/${_API_IMAGE_NAME}:latest',
+      '.'
+    ]
+
+  - name: 'gcr.io/cloud-builders/docker'
+    id: '2. Enviar Imagem para o Artifact Registry'
+    args: [
+      'push',
+      '--all-tags',
+      '${_REGION}-docker.pkg.dev/$PROJECT_ID/${_REPO_NAME}/${_API_IMAGE_NAME}'
+    ]
+
+  - name: 'gcr.io/google.com/cloudsdktool/cloud-sdk'
+    id: '3. Deploy do Rate Shopper no Cloud Run Service'
+    entrypoint: 'gcloud'
+    args: [
+      'run', 'deploy', '${_API_SERVICE_NAME}',
+      '--image', '${_REGION}-docker.pkg.dev/$PROJECT_ID/${_REPO_NAME}/${_API_IMAGE_NAME}:$SHORT_SHA',
+      '--region', '${_REGION}',
+      '--platform', 'managed',
+      # Configurações de performance para o Playwright não quebrar
+      '--memory', '4Gi',
+      '--cpu', '2',
+      '--no-cpu-throttling',
+      '--concurrency', '1',
+      '--max-instances', '10',
+      '--timeout', '3600',
+      '--allow-unauthenticated'
+    ]
+
+images:
+  - '${_REGION}-docker.pkg.dev/$PROJECT_ID/${_REPO_NAME}/${_API_IMAGE_NAME}:$SHORT_SHA'
+  - '${_REGION}-docker.pkg.dev/$PROJECT_ID/${_REPO_NAME}/${_API_IMAGE_NAME}:latest'
+
+substitutions:
+  _REGION: southamerica-east1
+  _REPO_NAME: repositorio-docker-api-br
+  _API_IMAGE_NAME: rate-shopper-api
+  _API_SERVICE_NAME: rate-shopper-service
+
+options:
+  logging: CLOUD_LOGGING_ONLY

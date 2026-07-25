@@ -2,6 +2,9 @@ from rebrowser_playwright.async_api import async_playwright
 from scraper.extractor import localizar_tabela_de_quartos, tem_indicativo_sem_vaga, extrair_config_camas, extrair_max_pessoas, tem_desconto_genius, extrair_preco, extrair_texto_por_test_id
 import asyncio
 import random
+from utils.logger import get_logger
+
+logger = get_logger(__name__)
 
 def build_hotel_url(hotel_slug, checkin_date, checkout_date, qtd_adults, qtd_children, qtd_rooms) -> str:
     """
@@ -24,6 +27,14 @@ def build_hotel_url(hotel_slug, checkin_date, checkout_date, qtd_adults, qtd_chi
         f"&group_adults={qtd_adults}&group_children={qtd_children}&no_rooms={qtd_rooms}"
     )
 
+async def fechar_pagina_com_seguranca(page):
+    try:
+        await asyncio.wait_for(page.close(), timeout=10)
+    except asyncio.TimeoutError:
+        logger.warning("⚠️ page.close() não respondeu em 10s — seguindo mesmo assim.")
+    except Exception as e:
+        logger.error(f"⚠️ Erro ao fechar página: {e}")
+
 async def scrape_hotel_date(context, hotel_url) -> dict:
     """
     Raspagem de dados do hotel para uma data específica.
@@ -34,25 +45,29 @@ async def scrape_hotel_date(context, hotel_url) -> dict:
     Returns:
         dict: Um dicionário contendo os dados raspados do hotel.
     """
-    page = await context.new_page()
-    page.on("framenavigated", lambda frame: print(f"🔀 Navegação detectada: {frame.url}") if frame == page.main_frame else None)
-    page.on("error", lambda err: print(f"❌ Erro na página: {err}"))
-    page.set_default_timeout(15000)
-    page.set_default_navigation_timeout(20000)
 
-    print("🌐 Navegando até a página do hotel...")
+    # 🧹 QUEBRA DE RASTREAMENTO: Limpa os cookies acumulados de buscas anteriores
+    await context.clear_cookies()
+
+    page = await context.new_page()
+    page.on("framenavigated", lambda frame: logger.warning(f"🔀 Navegação detectada: {frame.url}") if frame == page.main_frame else None)
+    page.on("error", lambda err: logger.error(f"❌ Erro na página: {err} - URL atual: {page.url}"))
+    page.set_default_timeout(15000)
+    page.set_default_navigation_timeout(60000)
+
+    logger.info("🌐 Navegando até a página do hotel...")
 
     try:
-        await page.goto(hotel_url, wait_until="domcontentloaded", timeout=20000)
-        print("✅ goto completou")
-        await page.wait_for_load_state("load", timeout=20000)
-        print("✅ load state completou")
+        await page.goto(hotel_url, wait_until="domcontentloaded", timeout=60000)
+        logger.info("✅ goto completou")
+        await page.wait_for_load_state("load", timeout=60000)
+        logger.info("✅ load state completou")
     except Exception as e:
-        print(f"❌ Falha de navegação: {e}")
-        await page.close()
+        logger.error(f"❌ Falha de navegação: {e}, URL: {hotel_url}")
+        await fechar_pagina_com_seguranca(page)
         return [{"erro": str(e)}]
     
-    print("⏳ Aguardando a tabela de quartos carregar...")
+    logger.info("⏳ Aguardando a tabela de quartos carregar...")
 
     # ✅ Seguro - só dorme, sem executar JS
     await asyncio.sleep(random.uniform(3, 5))
@@ -61,12 +76,12 @@ async def scrape_hotel_date(context, hotel_url) -> dict:
 
     if tabela is None:
             if await tem_indicativo_sem_vaga(page):
-                print("🚫 Hotel sem disponibilidade para as datas pesquisadas.")
-                await page.close()
+                logger.warning("🚫 Hotel sem disponibilidade para as datas pesquisadas.")
+                await fechar_pagina_com_seguranca(page)
                 return [{"sem_vaga": True}]
             titulo = await page.title()
-            print(f"❌ Nenhuma tabela de quartos encontrada. Título: {titulo!r}")
-            await page.close()
+            logger.error(f"❌ Nenhuma tabela de quartos encontrada. Título: {titulo!r}")
+            await fechar_pagina_com_seguranca(page)
             return [{"erro": "Nenhuma tabela de quartos encontrada"}]
     try:
         # a 1ª role="row" é o cabeçalho (thead); esperamos a 2ª existir,
@@ -79,13 +94,13 @@ async def scrape_hotel_date(context, hotel_url) -> dict:
         # esperado. Isso evita um traceback genérico e ajuda a
         # diferenciar as causas rapidamente.
         titulo = await page.title()
-        print(f"❌ Tabela não apareceu em 15s. Título da página no momento: {titulo!r}")
+        logger.error(f"❌ Tabela não apareceu em 15s. URL atual: {page.url!r} | Título: {titulo!r}")
         corpo = await page.locator("body").inner_text()
         if any(termo in corpo.lower() for termo in ["verify", "captcha", "unusual traffic", "robot"]):
-            print("   -> Indício de bloqueio/verificação anti-bot.")
+            logger.warning("   -> Indício de bloqueio/verificação anti-bot.")
         elif "no rooms" in corpo.lower() or "sem disponibilidade" in corpo.lower():
-            print("   -> Indício de falta de disponibilidade para as datas informadas.")
-        await page.close()
+            logger.warning("   -> Indício de falta de disponibilidade para as datas informadas.")
+        await fechar_pagina_com_seguranca(page)
         return [{"erro": "Tabela não apareceu em 15s"}]
     
     # primeira linha (índice 0) é o cabeçalho da <thead>; o resto são
@@ -99,7 +114,7 @@ async def scrape_hotel_date(context, hotel_url) -> dict:
     tipo_cama_atual = "Não informado"
     qtd_camas_atual = 0
     opcoes_cama_atual = []
-    print("🔬 Processando dados com o motor de extração baseado em locators acessíveis...")
+    logger.info("🔬 Processando dados com o motor de extração baseado em locators acessíveis...")
     for i, linha in enumerate(linhas_tabela, 1):
         try:
             html_rows_debug.append(await linha.inner_html())
@@ -154,11 +169,15 @@ async def scrape_hotel_date(context, hotel_url) -> dict:
         except Exception as e:
             # Uma linha com estrutura inesperada não deve derrubar o
             # scrape inteiro: registramos o erro e seguimos para a próxima.
-            print(f"⚠️ Falha ao processar linha {i}: {e}")
+            try:
+                url_atual = page.url
+            except Exception:
+                url_atual = "não foi possível obter (página possivelmente fechada)"
+            logger.error(f"⚠️ Falha ao processar linha {i}: {e} | URL no momento: {url_atual}")
             dados_finais.append({"opcao_id": i, "erro": str(e), "nome_quarto_no_momento": quarto_atual})
             continue
 
-    await page.close()
+    await fechar_pagina_com_seguranca(page)
     return dados_finais
 
 if __name__ == "__main__":
@@ -183,7 +202,7 @@ if __name__ == "__main__":
         qtd_rooms = int(os.getenv("QTD_ROOMS", 1))
 
         hotel_url = build_hotel_url(hotel_slug, checkin_date, checkout_date, qtd_adults, qtd_children, qtd_rooms)
-        print(f"🔗 URL do hotel: {hotel_url}")
+        logger.info(f"🔗 URL do hotel: {hotel_url}")
         async with async_playwright() as p:
             context = await create_browser_context(
                 p,
@@ -192,22 +211,22 @@ if __name__ == "__main__":
                 proxy_pass=PROXY_PASS,
             )
             scraped_data = await scrape_hotel_date(context, hotel_url)
-            print("💾 Salvando dados estruturados em 'resultado_booking.json'...")
+            logger.info("💾 Salvando dados estruturados em 'resultado_booking.json'...")
             try:
                 with open("resultado_booking.json", "w", encoding="utf-8") as f:
                     import json
                     f.write(json.dumps(scraped_data, ensure_ascii=False, indent=2))
-                    print("✅ Dados salvos com sucesso.")
+                    logger.info("✅ Dados salvos com sucesso.")
             except Exception as e:
-                print(f"❌ Falha ao salvar o arquivo: {e}")
+                logger.error(f"❌ Falha ao salvar o arquivo: {e}")
             await context.close()
             """
-            print("💾 Salvando HTML das linhas da tabela em 'debug_linhas_tabela.html'...")
+            logger.info("💾 Salvando HTML das linhas da tabela em 'debug_linhas_tabela.html'...")
             try:
                 with open("debug_linhas_tabela.html", "w", encoding="utf-8") as f:
                     f.write("\n".join(scraped_data[1]))  # Salva o debug HTML das linhas da tabela
-                    print("✅ HTML salvo com sucesso.")
+                    logger.info("✅ HTML salvo com sucesso.")
             except Exception as e:
-                print(f"❌ Falha ao salvar o HTML: {e}")
+                logger.error(f"❌ Falha ao salvar o HTML: {e}")
             """
     asyncio.run(main())
