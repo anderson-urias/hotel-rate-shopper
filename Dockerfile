@@ -1,18 +1,18 @@
-# 1. Mantemos a imagem oficial apenas para herdar as dependências de sistema operacional (fontes, libs de vídeo, etc.)
+# 1. Imagem oficial baseada em Ubuntu
 FROM mcr.microsoft.com/playwright/python:v1.42.0-jammy
 
-# 2. Define a pasta principal de trabalho dentro do container
+# 2. Pasta de trabalho
 WORKDIR /app
 
-# 3. Copia a lista de dependências e instala (FastAPI, Uvicorn, rebrowser-playwright, etc.)
+# 3. Instala dependências do Python
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-# 4. AQUI ESTÁ A CORREÇÃO: Força o download do Chromium patcheado do rebrowser
-RUN rebrowser-playwright install chromium
+# 4. CORREÇÃO AQUI: Executa a instalação do Chromium usando o módulo do Python
+RUN python -m rebrowser_playwright install chromium
 
-# 5. Copia todo o código do seu projeto para o container
+# 5. Copia o código
 COPY . .
 
-# 6. Comando para iniciar o servidor, utilizando a porta dinâmica do Cloud Run
+# 6. Inicialização do servidor
 CMD ["sh", "-c", "uvicorn main:app --host 0.0.0.0 --port ${PORT:-8080}"]
