@@ -33,6 +33,9 @@ steps:
       '--image', '${_REGION}-docker.pkg.dev/$PROJECT_ID/${_REPO_NAME}/${_API_IMAGE_NAME}:$SHORT_SHA',
       '--region', '${_REGION}',
       '--platform', 'managed',
+      # FORÇA A EXECUÇÃO DO "python main.py" PARA ATIVAR O if __name__ == "__main__":
+      '--command', 'python',
+      '--args', 'main.py',
       # Configurações de performance para o Playwright não quebrar
       '--memory', '4Gi',
       '--cpu', '2',
