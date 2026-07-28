@@ -63,7 +63,7 @@ steps:
       # Roda scan_runner.py diretamente como módulo (lê SCAN_PAYLOAD_JSON via
       # override de env var), em vez de subir a API como no Service
       '--command', 'python',
-      '--args', '-m,jobs.scan_runner',
+      '--args=-m,jobs.scan_runner',
       # Mesmas configs de recurso do Service, pro Playwright não quebrar
       '--memory', '4Gi',
       '--cpu', '2',
