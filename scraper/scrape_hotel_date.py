@@ -47,6 +47,31 @@ async def scrape_hotel_date(context, hotel_url) -> dict:
     bytes_por_dominio = {}
     bytes_por_path = {}
 
+    # Sessão CDP só pra capturar o tamanho REAL trafegado na rede
+    # (encodedDataLength = bytes comprimidos, o que o proxy de fato cobra).
+    # É paralelo ao page.on("response") abaixo, que mede o corpo já
+    # descomprimido (útil pra saber o "peso lógico", mas não o custo real).
+    cdp = await context.new_cdp_session(page)
+    await cdp.send("Network.enable")
+
+    bytes_reais_por_request_id = {}
+    url_por_request_id = {}
+
+    def _on_response_received(event):
+        try:
+            url_por_request_id[event["requestId"]] = event["response"]["url"]
+        except Exception:
+            pass
+
+    def _on_loading_finished(event):
+        try:
+            bytes_reais_por_request_id[event["requestId"]] = event.get("encodedDataLength", 0)
+        except Exception:
+            pass
+
+    cdp.on("Network.responseReceived", _on_response_received)
+    cdp.on("Network.loadingFinished", _on_loading_finished)
+
     # ✅ CORREÇÃO 1: Tornamos a função assíncrona para ler o body caso o content-length não exista
     async def track_response_size(response):
         try:
@@ -193,6 +218,32 @@ async def scrape_hotel_date(context, hotel_url) -> dict:
                 logger.info(f"    {v/1024:.0f}KB | {caminho}")
         else:
             logger.info("📦 Nenhum dado de resposta capturado.")
+
+        # Total real (comprimido) via CDP — o número que de fato bate com o
+        # que o proxy cobra, diferente do total acima (que descomprime tudo
+        # que cai no fallback response.body()).
+        bytes_reais_por_dominio = {}
+        for request_id, tamanho_real in bytes_reais_por_request_id.items():
+            url = url_por_request_id.get(request_id)
+            if not url:
+                continue
+            dominio_real = urlparse(url).netloc
+            bytes_reais_por_dominio[dominio_real] = bytes_reais_por_dominio.get(dominio_real, 0) + tamanho_real
+
+        total_real_kb = sum(bytes_reais_por_request_id.values()) / 1024
+        if bytes_reais_por_request_id:
+            razao = (total_kb / total_real_kb) if total_real_kb else 0
+            logger.info(f"📡 Total real na rede (via CDP, comprimido): {total_real_kb:.0f}KB | razão vs descomprimido: {razao:.1f}x")
+            top_dominios_reais = sorted(bytes_reais_por_dominio.items(), key=lambda x: -x[1])[:8]
+            breakdown_reais = ", ".join(f"{d}: {v/1024:.0f}KB" for d, v in top_dominios_reais)
+            logger.info(f"📡 Top domínios por bytes reais: {breakdown_reais}")
+        else:
+            logger.info("📡 Nenhum dado de encodedDataLength capturado via CDP.")
+
+        try:
+            await cdp.detach()
+        except Exception:
+            pass
 
         await fechar_pagina_com_seguranca(page)
 

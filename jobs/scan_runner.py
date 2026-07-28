@@ -149,26 +149,31 @@ async def process_scan(scan_request):
     logger.info(f"✅ Scan {scan_request.scan_id} concluído em {duracao:.1f}s")
 
 
-# Funçao de teste para rodar o scan_runner.py de forma independente
+# Ponto de entrada quando este arquivo roda como processo principal — tanto
+# faz local (teste manual) quanto como Cloud Run Job em produção. A diferença
+# entre os dois é só a origem do payload:
+#   - PROD (Cloud Run Job): main.py dispara a execução do job com um override
+#     de env var SCAN_PAYLOAD_JSON contendo o payload real do scan.
+#   - Local/dev: sem essa env var, cai num payload de exemplo fixo, do jeito
+#     que já funcionava antes — útil pra testar sem precisar da Edge Function 1.
 if __name__ == "__main__":
-    import json
-    from pydantic import BaseModel
-    from datetime import date
+    from utils.models import ScanRequestPayload
 
-    class ScanRequest(BaseModel):
-        scan_id: str
-        hotel_ids: list[str]
-        target_date: list[date]
+    scan_payload_json = os.getenv("SCAN_PAYLOAD_JSON")
 
-    # Exemplo de JSON de solicitação
-    example_json = {
-        "scan_id": "test_scan_001",
-        "hotel_ids": ["vista-do-vale", "dom-pedro-palace"],
-        "target_date": ["2026-10-03", "2026-10-04"],
-        "qtd_adults": 2,
-        "qtd_children": 0,
-    }
+    if scan_payload_json:
+        logger.info("📥 Payload recebido via SCAN_PAYLOAD_JSON (execução como Cloud Run Job)")
+        scan_request = ScanRequestPayload.model_validate_json(scan_payload_json)
+    else:
+        logger.info("📥 SCAN_PAYLOAD_JSON não definido — usando payload de exemplo fixo (execução local)")
+        example_json = {
+            "scan_id": "test_scan_001",
+            "hotel_ids": ["vista-do-vale", "dom-pedro-palace"],
+            "target_date": ["2026-10-03", "2026-10-04"],
+            "qtd_adults": 2,
+            "qtd_children": 0,
+        }
+        scan_request = ScanRequestPayload(**example_json)
 
-    scan_request = ScanRequest(**example_json)
     # Executa o processo de scan
     asyncio.run(process_scan(scan_request))
