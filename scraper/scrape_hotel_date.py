@@ -2,6 +2,7 @@ from rebrowser_playwright.async_api import async_playwright
 from scraper.extractor import localizar_tabela_de_quartos, tem_indicativo_sem_vaga, extrair_config_camas, extrair_max_pessoas, tem_desconto_genius, extrair_preco, extrair_texto_por_test_id
 import asyncio
 import random
+from urllib.parse import urlparse
 from utils.logger import get_logger
 
 logger = get_logger(__name__)
@@ -38,147 +39,162 @@ async def fechar_pagina_com_seguranca(page):
 async def scrape_hotel_date(context, hotel_url) -> dict:
     """
     Raspagem de dados do hotel para uma data específica.
-
-    Args:
-        context: O contexto do navegador.
-        hotel_url (str): A URL do hotel.
-    Returns:
-        dict: Um dicionário contendo os dados raspados do hotel.
     """
-
-    # 🧹 QUEBRA DE RASTREAMENTO: Limpa os cookies acumulados de buscas anteriores
     await context.clear_cookies()
-
     page = await context.new_page()
+
+    bytes_por_tipo = {}
+    bytes_por_dominio = {}
+    bytes_por_path = {}
+
+    # ✅ CORREÇÃO 1: Tornamos a função assíncrona para ler o body caso o content-length não exista
+    async def track_response_size(response):
+        try:
+            tipo = response.request.resource_type
+            content_length = response.headers.get("content-length")
+            
+            if content_length:
+                tamanho = int(content_length)
+            else:
+                # Se não houver header content-length (comum em HTTP/2), lê o tamanho do buffer
+                body = await response.body()
+                tamanho = len(body)
+
+            bytes_por_tipo[tipo] = bytes_por_tipo.get(tipo, 0) + tamanho
+
+            parsed = urlparse(response.url)
+            dominio = parsed.netloc
+            bytes_por_dominio[dominio] = bytes_por_dominio.get(dominio, 0) + tamanho
+
+            caminho_completo = f"{dominio}{parsed.path}"
+            bytes_por_path[caminho_completo] = bytes_por_path.get(caminho_completo, 0) + tamanho
+        except Exception:
+            pass  # evita que erros no cálculo interrompam a navegação
+
+    page.on("response", track_response_size)
     page.on("framenavigated", lambda frame: logger.warning(f"🔀 Navegação detectada: {frame.url}") if frame == page.main_frame else None)
     page.on("error", lambda err: logger.error(f"❌ Erro na página: {err} - URL atual: {page.url}"))
     page.set_default_timeout(15000)
     page.set_default_navigation_timeout(60000)
 
-    logger.info("🌐 Navegando até a página do hotel...")
-
+    # ✅ CORREÇÃO 2: Todo o fluxo roda dentro do 'try' para o 'finally' GARANTIR a exibição do log
     try:
-        await page.goto(hotel_url, wait_until="domcontentloaded", timeout=60000)
-        logger.info("✅ goto completou")
-        await page.wait_for_load_state("load", timeout=60000)
-        logger.info("✅ load state completou")
-    except Exception as e:
-        logger.error(f"❌ Falha de navegação: {e}, URL: {hotel_url}")
-        await fechar_pagina_com_seguranca(page)
-        return [{"erro": str(e)}]
-    
-    logger.info("⏳ Aguardando a tabela de quartos carregar...")
+        logger.info("🌐 Navegando até a página do hotel...")
 
-    # ✅ Seguro - só dorme, sem executar JS
-    await asyncio.sleep(random.uniform(3, 5))
-    
-    tabela = await localizar_tabela_de_quartos(page)
+        try:
+            await page.goto(hotel_url, wait_until="domcontentloaded", timeout=60000)
+            logger.info("✅ goto completou")
+            #await page.wait_for_load_state("load", timeout=60000)
+            logger.info("✅ load state completou")
+        except Exception as e:
+            logger.error(f"❌ Falha de navegação: {e}, URL: {hotel_url}")
+            return [{"erro": str(e)}]
+        
+        logger.info("⏳ Aguardando a tabela de quartos carregar...")
+        #await asyncio.sleep(random.uniform(3, 5))
+        
+        tabela = await localizar_tabela_de_quartos(page)
 
-    if tabela is None:
+        if tabela is None:
             if await tem_indicativo_sem_vaga(page):
                 logger.warning("🚫 Hotel sem disponibilidade para as datas pesquisadas.")
-                await fechar_pagina_com_seguranca(page)
                 return [{"sem_vaga": True}]
             titulo = await page.title()
             logger.error(f"❌ Nenhuma tabela de quartos encontrada. Título: {titulo!r}")
-            await fechar_pagina_com_seguranca(page)
             return [{"erro": "Nenhuma tabela de quartos encontrada"}]
-    try:
-        # a 1ª role="row" é o cabeçalho (thead); esperamos a 2ª existir,
-        # ou seja, pelo menos uma linha de dados já renderizada
-        await tabela.get_by_role("row").nth(1).wait_for(state="attached", timeout=15000)
-    except Exception:
-        # Diagnóstico: a tabela pode não aparecer por 3 motivos comuns:
-        # (a) bloqueio/challenge anti-bot, (b) hotel sem disponibilidade
-        # nas datas informadas, (c) layout totalmente diferente do
-        # esperado. Isso evita um traceback genérico e ajuda a
-        # diferenciar as causas rapidamente.
-        titulo = await page.title()
-        logger.error(f"❌ Tabela não apareceu em 15s. URL atual: {page.url!r} | Título: {titulo!r}")
-        corpo = await page.locator("body").inner_text()
-        if any(termo in corpo.lower() for termo in ["verify", "captcha", "unusual traffic", "robot"]):
-            logger.warning("   -> Indício de bloqueio/verificação anti-bot.")
-        elif "no rooms" in corpo.lower() or "sem disponibilidade" in corpo.lower():
-            logger.warning("   -> Indício de falta de disponibilidade para as datas informadas.")
-        await fechar_pagina_com_seguranca(page)
-        return [{"erro": "Tabela não apareceu em 15s"}]
-    
-    # primeira linha (índice 0) é o cabeçalho da <thead>; o resto são
-    # as linhas de dados de cada opção de quarto/tarifa
-    linhas_tabela = (await tabela.get_by_role("row").all())[1:]
 
-    dados_finais = []
-    html_rows_debug = []
-
-    quarto_atual = "Não identificado"
-    tipo_cama_atual = "Não informado"
-    qtd_camas_atual = 0
-    opcoes_cama_atual = []
-    logger.info("🔬 Processando dados com o motor de extração baseado em locators acessíveis...")
-    for i, linha in enumerate(linhas_tabela, 1):
         try:
-            html_rows_debug.append(await linha.inner_html())
+            await tabela.get_by_role("row").nth(1).wait_for(state="attached", timeout=5000)
+        except Exception:
+            titulo = await page.title()
+            logger.error(f"❌ Tabela não apareceu em 5s. URL atual: {page.url!r} | Título: {titulo!r}")
+            corpo = await page.locator("body").inner_text()
+            if any(termo in corpo.lower() for termo in ["verify", "captcha", "unusual traffic", "robot"]):
+                logger.warning("   -> Indício de bloqueio/verificação anti-bot.")
+            elif "no rooms" in corpo.lower() or "sem disponibilidade" in corpo.lower():
+                logger.warning("   -> Indício de falta de disponibilidade para as datas informadas.")
+            return [{"erro": "Tabela não apareceu em 5s"}]
+        
+        linhas_tabela = (await tabela.get_by_role("row").all())[1:]
 
-            # 🏨 1. Nome do Quarto e Camas — via role="rowheader"
-            # (o <th scope="row"> só existe fisicamente na primeira
-            # linha de cada grupo de rowspan; nas demais linhas do
-            # mesmo grupo, mantemos os valores já capturados)
-            rowheader = linha.get_by_role("rowheader")
-            if await rowheader.count() > 0:
-                nome_link = rowheader.get_by_role("link").first
-                if await nome_link.count() > 0:
-                    quarto_atual = (await nome_link.inner_text()).strip()
-                tipo_cama_atual, qtd_camas_atual, opcoes_cama_atual = await extrair_config_camas(rowheader)
+        dados_finais = []
+        html_rows_debug = []
 
-            # 👥 2. Quantidade de pessoas
-            max_pessoas = await extrair_max_pessoas(linha)
-
-            # 🥷 3. Desconto Genius
-            genius = await tem_desconto_genius(linha)
-
-            # 💰 4. Preço
-            preco_inteiro = await extrair_preco(linha)
-
-            # 🔄 5. Política de cancelamento
-            politica_cancelamento = await extrair_texto_por_test_id(linha, "cancellation-subtitle")
-            cancelamento_gratis = any(
-                palavra in politica_cancelamento.lower()
-                for palavra in ["grátis", "sem taxas", "gratuito"]
-            )
-
-            # 💳 6. Política de pagamento
-            politica_pagamento = await extrair_texto_por_test_id(linha, "prepayment-subtitle")
-
-            # 🏗️ 7. Dicionário Unificado
-            opcao_quarto = {
-                "opcao_id": i,
-                "nome_quarto": quarto_atual,
-                "quantidade_pessoas": max_pessoas,
-                "quantidade_camas": qtd_camas_atual,
-                "tipo_cama": tipo_cama_atual,
-                "opcoes_cama_alternativas": opcoes_cama_atual,
-                "tem_desconto_genius": genius,
-                "preco_noite_reais": preco_inteiro,
-                "tem_politica_cancelamento": politica_cancelamento,
-                "cancelamento_gratis": cancelamento_gratis,
-                "politica_pagamento": politica_pagamento,
-            }
-
-            dados_finais.append(opcao_quarto)
-
-        except Exception as e:
-            # Uma linha com estrutura inesperada não deve derrubar o
-            # scrape inteiro: registramos o erro e seguimos para a próxima.
+        quarto_atual = "Não identificado"
+        tipo_cama_atual = "Não informado"
+        qtd_camas_atual = 0
+        opcoes_cama_atual = []
+        logger.info("🔬 Processando dados com o motor de extração baseado em locators acessíveis...")
+        
+        for i, linha in enumerate(linhas_tabela, 1):
             try:
-                url_atual = page.url
-            except Exception:
-                url_atual = "não foi possível obter (página possivelmente fechada)"
-            logger.error(f"⚠️ Falha ao processar linha {i}: {e} | URL no momento: {url_atual}")
-            dados_finais.append({"opcao_id": i, "erro": str(e), "nome_quarto_no_momento": quarto_atual})
-            continue
+                html_rows_debug.append(await linha.inner_html())
 
-    await fechar_pagina_com_seguranca(page)
-    return dados_finais
+                rowheader = linha.get_by_role("rowheader")
+                if await rowheader.count() > 0:
+                    nome_link = rowheader.get_by_role("link").first
+                    if await nome_link.count() > 0:
+                        quarto_atual = (await nome_link.inner_text()).strip()
+                    tipo_cama_atual, qtd_camas_atual, opcoes_cama_atual = await extrair_config_camas(rowheader)
+
+                max_pessoas = await extrair_max_pessoas(linha)
+                genius = await tem_desconto_genius(linha)
+                preco_inteiro = await extrair_preco(linha)
+
+                politica_cancelamento = await extrair_texto_por_test_id(linha, "cancellation-subtitle")
+                cancelamento_gratis = any(
+                    palavra in politica_cancelamento.lower()
+                    for palavra in ["grátis", "sem taxas", "gratuito"]
+                )
+
+                politica_pagamento = await extrair_texto_por_test_id(linha, "prepayment-subtitle")
+
+                opcao_quarto = {
+                    "opcao_id": i,
+                    "nome_quarto": quarto_atual,
+                    "quantidade_pessoas": max_pessoas,
+                    "quantidade_camas": qtd_camas_atual,
+                    "tipo_cama": tipo_cama_atual,
+                    "opcoes_cama_alternativas": opcoes_cama_atual,
+                    "tem_desconto_genius": genius,
+                    "preco_noite_reais": preco_inteiro,
+                    "tem_politica_cancelamento": politica_cancelamento,
+                    "cancelamento_gratis": cancelamento_gratis,
+                    "politica_pagamento": politica_pagamento,
+                }
+
+                dados_finais.append(opcao_quarto)
+
+            except Exception as e:
+                try:
+                    url_atual = page.url
+                except Exception:
+                    url_atual = "não foi possível obter (página possivelmente fechada)"
+                logger.error(f"⚠️ Falha ao processar linha {i}: {e} | URL no momento: {url_atual}")
+                dados_finais.append({"opcao_id": i, "erro": str(e), "nome_quarto_no_momento": quarto_atual})
+                continue
+
+        return dados_finais
+
+    finally:
+        # ✅ GARANTIA: Este bloco SEMPRE será executado e fechará a página com segurança
+        total_kb = sum(bytes_por_tipo.values()) / 1024
+        if bytes_por_tipo:
+            breakdown = ", ".join(f"{tipo}: {v/1024:.0f}KB" for tipo, v in sorted(bytes_por_tipo.items(), key=lambda x: -x[1]))
+            logger.info(f"📦 Total transferido: {total_kb:.0f}KB | {breakdown}")
+
+            top_dominios = sorted(bytes_por_dominio.items(), key=lambda x: -x[1])[:8]
+            breakdown_dominios = ", ".join(f"{dominio}: {v/1024:.0f}KB" for dominio, v in top_dominios)
+            logger.info(f"🌐 Top domínios por bytes: {breakdown_dominios}")
+
+            top_paths = sorted(bytes_por_path.items(), key=lambda x: -x[1])[:15]
+            logger.info("🔍 Top requisições individuais por bytes:")
+            for caminho, v in top_paths:
+                logger.info(f"    {v/1024:.0f}KB | {caminho}")
+        else:
+            logger.info("📦 Nenhum dado de resposta capturado.")
+
+        await fechar_pagina_com_seguranca(page)
 
 if __name__ == "__main__":
     import asyncio
@@ -204,13 +220,14 @@ if __name__ == "__main__":
         hotel_url = build_hotel_url(hotel_slug, checkin_date, checkout_date, qtd_adults, qtd_children, qtd_rooms)
         logger.info(f"🔗 URL do hotel: {hotel_url}")
         async with async_playwright() as p:
-            context = await create_browser_context(
+            context, route_stats = await create_browser_context(
                 p,
                 proxy_server=PROXY_SERVER,
                 proxy_user=PROXY_USER,
                 proxy_pass=PROXY_PASS,
             )
             scraped_data = await scrape_hotel_date(context, hotel_url)
+            logger.info(f"🧮 Route stats (bloqueados/permitidos): {route_stats}")
             logger.info("💾 Salvando dados estruturados em 'resultado_booking.json'...")
             try:
                 with open("resultado_booking.json", "w", encoding="utf-8") as f:

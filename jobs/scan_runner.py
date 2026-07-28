@@ -19,7 +19,7 @@ PROXY_SERVER = os.getenv("PROXY_SERVER", "http://gw.dataimpulse.com:823")
 PROXY_USER = os.getenv("PROXY_USER")
 PROXY_PASS = os.getenv("PROXY_PASS")
 MAX_CONCURRENT_JOBS = int(os.getenv("MAX_CONCURRENT_JOBS", 3))
-
+OPTIMIZE_BANDWIDTH = os.getenv("OPTIMIZE_BANDWIDTH", "false").lower() == "true"
 
 def build_job_list(request_scan_json):
     """Constrói a lista de trabalhos."""
@@ -122,15 +122,21 @@ async def process_scan(scan_request):
     jobs = build_job_list(scan_request.model_dump())
 
     async with async_playwright() as p:
-        context = await create_browser_context(
+        context, route_stats = await create_browser_context(
                 p,
                 proxy_server=PROXY_SERVER,
                 proxy_user=PROXY_USER,
                 proxy_pass=PROXY_PASS,
+                optimize_bandwidth=OPTIMIZE_BANDWIDTH,
             )
         
         # Modificado: Passando o scan_id como primeiro parâmetro
         results = await run_with_concurrency_limit(scan_request.scan_id, jobs, context, MAX_CONCURRENT_JOBS)
+
+        # route_stats é acumulado no context inteiro (todos os jobs do scan
+        # compartilham o mesmo context/handler), então esse log reflete o
+        # scan como um todo, não um job isolado.
+        logger.info(f"🧮 Route stats do scan {scan_request.scan_id} (bloqueados/permitidos): {route_stats}")
         
         try:
             await asyncio.wait_for(context.close(), timeout=15)
