@@ -11,6 +11,11 @@ BLOCKED_URL_PATTERN = re.compile(
     r"google-analytics\.com|connect\.facebook\.net|criteo\.com|hotjar\.com|"
     r"googletagmanager\.com|adsystem\.com|doubleclick\.net|ads\.linkedin\.com|"
     r"sentry\.io|clarity\.ms|datadoghq\.com|"
+    # 1b. Confirmados via log de bytes por path como irrelevantes para
+    # preço/disponibilidade: banner de consentimento de cookies (OneTrust)
+    # e SDK de login do Google, presentes na página mas sem relação com
+    # a tabela de quartos.
+    r"cookielaw\.org|accounts\.google\.com|"
     # 2. Mapas e Geolocalização
     r"maps\.googleapis\.com|mapbox\.com|leaflet|"
     # 3. Pacotes pesados de JS da CDN do Booking (Capla Chunks não-essenciais)
