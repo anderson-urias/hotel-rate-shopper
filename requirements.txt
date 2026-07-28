@@ -17,3 +17,6 @@ python-dotenv
 
 # --- Rate limiting dos endpoints ---
 slowapi
+
+# --- Cliente do Cloud Run (dispara o Job de scan pesado em PROD) ---
+google-cloud-run

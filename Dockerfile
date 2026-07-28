@@ -6,7 +6,7 @@ WORKDIR /app
 
 # 3. Instala dependências do Python
 COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
+RUN pip install --no-cache-dir --timeout 120 --retries 10 -r requirements.txt
 
 # 4. CORREÇÃO AQUI: Executa a instalação do Chromium usando o módulo do Python
 RUN python -m rebrowser_playwright install chromium
