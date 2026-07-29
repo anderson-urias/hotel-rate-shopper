@@ -98,39 +98,37 @@ async def extrair_config_camas(rowheader):
 
 async def extrair_max_pessoas(elemento):
     """
-    Extrai a quantidade máxima de pessoas lendo todo o texto do nó (text_content),
-    aceitando 'Acomoda: X adultos', 'Máx. pessoas: X' ou 'X adultos'.
+    Extrai a quantidade máxima de pessoas lendo todo o texto do nó.
+    Cobre: "Máx. pessoas: X", "Acomoda: X", "X adultos" ou ícones.
     """
     try:
-        # 1. Lê todo o texto contido no nó (sem os problemas do inner_text com nós filhos)
         texto = await elemento.text_content()
-        
         if texto:
-            # Busca por "Acomoda: N" ou "Máx. pessoas: N"
-            match = re.search(r"(?:Máx\.\s*pessoas|Acomoda:)\s*(\d+)", texto, re.IGNORECASE)
+            # 1. Regex à prova de falhas (aceita com ou sem dois pontos)
+            match = re.search(r"(?:Máx\.\s*pessoas|Acomoda)[\s:]*(\d+)", texto, re.IGNORECASE)
             if match:
-                qtd = int(match.group(1))
-                logger.info(f"👥 Máx. pessoas extraído ({qtd}) de: '{match.group(0)}'")
-                return qtd
+                return int(match.group(1))
 
-            # Fallback: Busca por "N adultos"
-            match_adultos = re.search(r"(\d+)\s*adultos?", texto, re.IGNORECASE)
-            if match_adultos:
-                qtd = int(match_adultos.group(1))
-                logger.info(f"👥 Máx. pessoas extraído ({qtd}) via 'N adultos'")
-                return qtd
+        # 2. Leitura direcionada: Busca APENAS nos nós de ocupação ocultos/visíveis 
+        # (Isso evita ler o nome do quarto "Suíte 5 Adultos" por acidente)
+        node_isolado = elemento.locator(".hprt-roomtype-occupancy-text, .hprt-table-cell-occupancy .bui-u-sr-only").first
+        if await node_isolado.count() > 0:
+            texto_node = await node_isolado.text_content()
+            match = re.search(r"\d+", texto_node)
+            if match:
+                return int(match.group())
 
-        # 2. Fallback por ícones SVG de ocupação
-        icones = elemento.locator(".hprt-roomtype-occupancy-info svg, [data-testid='occupancy-icon']")
-        if await icones.count() > 0:
-            qtd = await icones.count()
-            logger.info(f"👥 Máx. pessoas extraído ({qtd}) via ícones SVG")
-            return qtd
+        # 3. Fallback visual: Contagem de ícones de pessoas (svg ou tag <i> clássica do Booking)
+        icones = elemento.locator(".hprt-table-cell-occupancy i.bicon-occupancy, .hprt-roomtype-occupancy-info svg, [data-testid='occupancy-icon']")
+        qtd_icones = await icones.count()
+        if qtd_icones > 0:
+            return qtd_icones
 
     except Exception as e:
-        logger.warning(f"⚠️ Erro na leitura de ocupação: {e}")
-
-    logger.warning("👥 Máx. pessoas não encontrado; retornando 0")
+        if "context was destroyed" in str(e).lower() or "execution context" in str(e).lower():
+            raise e  # Propaga para o retry da página
+        logger.warning(f"⚠️ Erro ao extrair pessoas: {e}")
+        
     return 0
 
 

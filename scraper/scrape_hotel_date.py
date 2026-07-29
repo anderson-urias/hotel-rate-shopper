@@ -161,7 +161,6 @@ async def scrape_hotel_date(context, hotel_url) -> dict:
         tipo_cama_atual = "Não informado"
         qtd_camas_atual = 0
         opcoes_cama_atual = []
-        max_pessoas_atual = 0  # 👈 Variável para guardar a ocupação das sub-linhas
 
         logger.info("🔬 Processando dados com o motor de extração...")
         
@@ -171,6 +170,10 @@ async def scrape_hotel_date(context, hotel_url) -> dict:
 
                 rowheader = linha.get_by_role("rowheader")
                 if await rowheader.count() > 0:
+
+                    # Zera a ocupação ao entrar em um quarto NOVO
+                    max_pessoas_atual = 0
+
                     # 1. Nome do Quarto
                     nome_link = rowheader.get_by_role("link").first
                     if await nome_link.count() > 0:
