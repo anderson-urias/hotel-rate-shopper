@@ -3,7 +3,7 @@ from rebrowser_playwright.async_api import async_playwright
 from scraper.browser import create_browser_context
 from scraper.scrape_hotel_date import scrape_hotel_date
 from scraper.scrape_hotel_date import build_hotel_url
-from utils.logger import get_logger
+from utils.logger import get_logger, setup_logging
 import os
 import dotenv
 from datetime import timedelta
@@ -157,6 +157,12 @@ async def process_scan(scan_request):
 #   - Local/dev: sem essa env var, cai num payload de exemplo fixo, do jeito
 #     que já funcionava antes — útil pra testar sem precisar da Edge Function 1.
 if __name__ == "__main__":
+    # Sem main.py no caminho de execução (é o caso do Cloud Run Job, que roda
+    # este arquivo direto via `python -m jobs.scan_runner`), ninguém mais
+    # configura o logging — precisa ser a primeira coisa a rodar aqui,
+    # antes de qualquer logger.info() abaixo.
+    setup_logging()
+
     from utils.models import ScanRequestPayload
 
     scan_payload_json = os.getenv("SCAN_PAYLOAD_JSON")
