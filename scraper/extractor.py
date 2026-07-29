@@ -96,20 +96,41 @@ async def extrair_config_camas(rowheader):
     return "Não informado", 0, []
 
 
-async def extrair_max_pessoas(linha):
+async def extrair_max_pessoas(elemento):
     """
-    Quantidade máxima de hóspedes, lida do texto acessível para leitor de
-    tela ("Máx. pessoas: N"), presente na célula "Quantas pessoas?" da
-    tabela. Antes o script tentava a classe CSS `.hprt-table-cell-occupancy`
-    com fallback pra outra classe `.bui-u-sr-only` — agora basta procurar
-    o texto que o Booking já expõe para acessibilidade, sem precisar saber
-    em qual célula/classe ele está.
+    Extrai a quantidade máxima de pessoas lendo todo o texto do nó (text_content),
+    aceitando 'Acomoda: X adultos', 'Máx. pessoas: X' ou 'X adultos'.
     """
-    texto_ocupacao = linha.get_by_text(re.compile(r"Máx\.\s*pessoas"))
-    if await texto_ocupacao.count() > 0:
-        match = re.search(r"\d+", await texto_ocupacao.first.inner_text())
-        if match:
-            return int(match.group())
+    try:
+        # 1. Lê todo o texto contido no nó (sem os problemas do inner_text com nós filhos)
+        texto = await elemento.text_content()
+        
+        if texto:
+            # Busca por "Acomoda: N" ou "Máx. pessoas: N"
+            match = re.search(r"(?:Máx\.\s*pessoas|Acomoda:)\s*(\d+)", texto, re.IGNORECASE)
+            if match:
+                qtd = int(match.group(1))
+                logger.info(f"👥 Máx. pessoas extraído ({qtd}) de: '{match.group(0)}'")
+                return qtd
+
+            # Fallback: Busca por "N adultos"
+            match_adultos = re.search(r"(\d+)\s*adultos?", texto, re.IGNORECASE)
+            if match_adultos:
+                qtd = int(match_adultos.group(1))
+                logger.info(f"👥 Máx. pessoas extraído ({qtd}) via 'N adultos'")
+                return qtd
+
+        # 2. Fallback por ícones SVG de ocupação
+        icones = elemento.locator(".hprt-roomtype-occupancy-info svg, [data-testid='occupancy-icon']")
+        if await icones.count() > 0:
+            qtd = await icones.count()
+            logger.info(f"👥 Máx. pessoas extraído ({qtd}) via ícones SVG")
+            return qtd
+
+    except Exception as e:
+        logger.warning(f"⚠️ Erro na leitura de ocupação: {e}")
+
+    logger.warning("👥 Máx. pessoas não encontrado; retornando 0")
     return 0
 
 

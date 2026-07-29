@@ -110,13 +110,24 @@ async def scrape_hotel_date(context, hotel_url) -> dict:
             await page.goto(hotel_url, wait_until="domcontentloaded", timeout=60000)
             logger.info("✅ goto completou")
             #await page.wait_for_load_state("load", timeout=60000)
-            logger.info("✅ load state completou")
+            #logger.info("✅ load state completou")
         except Exception as e:
             logger.error(f"❌ Falha de navegação: {e}, URL: {hotel_url}")
             return [{"erro": str(e)}]
         
-        logger.info("⏳ Aguardando a tabela de quartos carregar...")
-        #await asyncio.sleep(random.uniform(3, 5))
+        logger.info("⏳ Verificando se há redirecionamento de challenge (chal_t + force_referer)...")
+
+        try:
+            # wait_until="commit" -> Resolve INSTANTANEAMENTE no momento em que a URL muda!
+            await page.wait_for_url(
+                lambda url: "chal_t" in url and "force_referer" in url,
+                wait_until="commit", 
+                timeout=10000  # Aumentamos para 10s para dar margem
+            )
+            logger.info(f"🔀 Redirecionamento anti-bot 'chal_t' detectado e absorvido! URL: {page.url}")
+        except Exception:
+            # Captura qualquer timeout sem quebrar ou pular para o finally
+            logger.info(f"ℹ️ Seguiu sem aguardar novo challenge. URL atual: {page.url}")
         
         tabela = await localizar_tabela_de_quartos(page)
 
@@ -129,10 +140,10 @@ async def scrape_hotel_date(context, hotel_url) -> dict:
             return [{"erro": "Nenhuma tabela de quartos encontrada"}]
 
         try:
-            await tabela.get_by_role("row").nth(1).wait_for(state="attached", timeout=5000)
+            await tabela.get_by_role("row").nth(1).wait_for(state="attached", timeout=10000)
         except Exception:
             titulo = await page.title()
-            logger.error(f"❌ Tabela não apareceu em 5s. URL atual: {page.url!r} | Título: {titulo!r}")
+            logger.error(f"❌ Tabela não apareceu em 10s. URL atual: {page.url!r} | Título: {titulo!r}")
             corpo = await page.locator("body").inner_text()
             if any(termo in corpo.lower() for termo in ["verify", "captcha", "unusual traffic", "robot"]):
                 logger.warning("   -> Indício de bloqueio/verificação anti-bot.")
@@ -145,11 +156,14 @@ async def scrape_hotel_date(context, hotel_url) -> dict:
         dados_finais = []
         html_rows_debug = []
 
+        # Estado mantido entre linhas com rowspan
         quarto_atual = "Não identificado"
         tipo_cama_atual = "Não informado"
         qtd_camas_atual = 0
         opcoes_cama_atual = []
-        logger.info("🔬 Processando dados com o motor de extração baseado em locators acessíveis...")
+        max_pessoas_atual = 0  # 👈 Variável para guardar a ocupação das sub-linhas
+
+        logger.info("🔬 Processando dados com o motor de extração...")
         
         for i, linha in enumerate(linhas_tabela, 1):
             try:
@@ -157,12 +171,28 @@ async def scrape_hotel_date(context, hotel_url) -> dict:
 
                 rowheader = linha.get_by_role("rowheader")
                 if await rowheader.count() > 0:
+                    # 1. Nome do Quarto
                     nome_link = rowheader.get_by_role("link").first
                     if await nome_link.count() > 0:
                         quarto_atual = (await nome_link.inner_text()).strip()
+                    
+                    # 2. Configuração de Camas
                     tipo_cama_atual, qtd_camas_atual, opcoes_cama_atual = await extrair_config_camas(rowheader)
 
-                max_pessoas = await extrair_max_pessoas(linha)
+                    # 3. Ocupação / Max Pessoas (Extraído do ROWHEADER quando presente)
+                    max_pessoas_extraido = await extrair_max_pessoas(rowheader)
+
+                    if max_pessoas_extraido == 0:
+                        max_pessoas_extraido = await extrair_max_pessoas(linha)
+
+                    if max_pessoas_extraido > 0:
+                        max_pessoas_atual = max_pessoas_extraido
+                else:
+                    # Se a linha não tem rowheader, verifica se há ocupação solta na linha (fallback)
+                    max_pessoas_linha = await extrair_max_pessoas(linha)
+                    if max_pessoas_linha > 0:
+                        max_pessoas_atual = max_pessoas_linha
+
                 genius = await tem_desconto_genius(linha)
                 preco_inteiro = await extrair_preco(linha)
 
@@ -177,7 +207,7 @@ async def scrape_hotel_date(context, hotel_url) -> dict:
                 opcao_quarto = {
                     "opcao_id": i,
                     "nome_quarto": quarto_atual,
-                    "quantidade_pessoas": max_pessoas,
+                    "quantidade_pessoas": max_pessoas_atual,  # 👈 Usa a variável persistida
                     "quantidade_camas": qtd_camas_atual,
                     "tipo_cama": tipo_cama_atual,
                     "opcoes_cama_alternativas": opcoes_cama_atual,
@@ -191,11 +221,10 @@ async def scrape_hotel_date(context, hotel_url) -> dict:
                 dados_finais.append(opcao_quarto)
 
             except Exception as e:
-                try:
-                    url_atual = page.url
-                except Exception:
-                    url_atual = "não foi possível obter (página possivelmente fechada)"
-                logger.error(f"⚠️ Falha ao processar linha {i}: {e} | URL no momento: {url_atual}")
+                if "context was destroyed" in str(e).lower() or "execution context" in str(e).lower():
+                    raise e
+                
+                logger.error(f"⚠️ Falha ao processar linha {i}: {e}")
                 dados_finais.append({"opcao_id": i, "erro": str(e), "nome_quarto_no_momento": quarto_atual})
                 continue
 
@@ -259,9 +288,7 @@ if __name__ == "__main__":
     PROXY_PASS = os.getenv("PROXY_PASS")
 
     async def main():
-        hotel_slug = os.getenv("HOTEL_SLUG")  # Substitua pelo slug real do hotel
-        # Para teste manual, sempre use datas futuras para evitar que o
-        # Booking ignore os parâmetros por serem datas passadas.
+        hotel_slug = os.getenv("HOTEL_SLUG")
         checkin_date = os.getenv("CHECKIN_DATE", (date.today() + timedelta(days=30)).strftime("%Y-%m-%d"))
         checkout_date = os.getenv("CHECKOUT_DATE", (date.today() + timedelta(days=31)).strftime("%Y-%m-%d"))
         qtd_adults = int(os.getenv("QTD_ADULTS", 2))
@@ -281,20 +308,20 @@ if __name__ == "__main__":
             logger.info(f"🧮 Route stats (bloqueados/permitidos): {route_stats}")
             logger.info("💾 Salvando dados estruturados em 'resultado_booking.json'...")
             try:
-                with open("resultado_booking.json", "w", encoding="utf-8") as f:
+                with open(f"resultado_booking_{hotel_slug}.json", "w", encoding="utf-8") as f:
                     import json
                     f.write(json.dumps(scraped_data, ensure_ascii=False, indent=2))
                     logger.info("✅ Dados salvos com sucesso.")
             except Exception as e:
                 logger.error(f"❌ Falha ao salvar o arquivo: {e}")
             await context.close()
-            """
+            
             logger.info("💾 Salvando HTML das linhas da tabela em 'debug_linhas_tabela.html'...")
             try:
-                with open("debug_linhas_tabela.html", "w", encoding="utf-8") as f:
-                    f.write("\n".join(scraped_data[1]))  # Salva o debug HTML das linhas da tabela
+                with open(f"debug_linhas_tabela_{hotel_slug}.html", "w", encoding="utf-8") as f:
+                    f.write("\n".join(scraped_data[1]))
                     logger.info("✅ HTML salvo com sucesso.")
             except Exception as e:
                 logger.error(f"❌ Falha ao salvar o HTML: {e}")
-            """
+            
     asyncio.run(main())
