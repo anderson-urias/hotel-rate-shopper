@@ -50,7 +50,7 @@ steps:
       # ENVIRONMENT=PROD ativa o disparo do Cloud Run Job em vez do
       # processamento no mesmo processo (ver main.py); GCP_PROJECT_ID/REGION/
       # SCAN_JOB_NAME são usados pra montar o caminho do Job a disparar.
-      '--set-env-vars', 'PROXY_SERVER=http://gw.dataimpulse.com:823,PROXY_USER=34ee72852eab54f5167d,CALLBACK_URL=https://ockejylbqxtncjnboylt.supabase.co/functions/v1/apify-webhook3,MAX_CONCURRENT_JOBS=3,HEADLESS=False,ENVIRONMENT=PROD,GCP_PROJECT_ID=$PROJECT_ID,GCP_REGION=${_REGION},SCAN_JOB_NAME=${_SCAN_JOB_NAME}'
+      '--set-env-vars', 'PROXY_SERVER=http://gw.dataimpulse.com:823,PROXY_USER=f86d450d3348206f627f,CALLBACK_URL=https://ockejylbqxtncjnboylt.supabase.co/functions/v1/apify-webhook3,MAX_CONCURRENT_JOBS=3,HEADLESS=False,ENVIRONMENT=PROD,GCP_PROJECT_ID=$PROJECT_ID,GCP_REGION=${_REGION},SCAN_JOB_NAME=${_SCAN_JOB_NAME}'
     ]
 
   - name: 'gcr.io/google.com/cloudsdktool/cloud-sdk'
