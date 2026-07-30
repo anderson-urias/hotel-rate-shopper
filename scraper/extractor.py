@@ -132,7 +132,7 @@ async def extrair_max_pessoas(elemento):
     return 0
 
 
-async def extrair_preco(linha):
+async def extrair_preco(linha, hotel_id, target_date, id):
     """
     Preço por noite. Fonte primária: o atributo `data-hotel-rounded-price`
     do <tr> (não é um seletor CSS de estrutura, é um valor de dado já
@@ -147,7 +147,7 @@ async def extrair_preco(linha):
         try:
             preco_bruto = await linha.get_attribute("data-hotel-rounded-price")
             if preco_bruto:
-                logger.info(f"💰 Preço extraído (tentativa {tentativa+1}): {preco_bruto}")
+                logger.info(f"💰 Id:{id} Preço extraído (tentativa {tentativa+1}): {preco_bruto} - Hotel: {hotel_id} - Checkin: {target_date}")
                 return int(preco_bruto)
             return None
         except Exception as e:

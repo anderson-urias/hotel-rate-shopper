@@ -36,7 +36,7 @@ async def fechar_pagina_com_seguranca(page):
     except Exception as e:
         logger.error(f"⚠️ Erro ao fechar página: {e}")
 
-async def scrape_hotel_date(context, hotel_url) -> dict:
+async def scrape_hotel_date(context, hotel_url, hotel_id, target_date) -> dict:
     """
     Raspagem de dados do hotel para uma data específica.
     """
@@ -163,7 +163,35 @@ async def scrape_hotel_date(context, hotel_url) -> dict:
         opcoes_cama_atual = []
 
         logger.info("🔬 Processando dados com o motor de extração...")
-        
+
+        # Lógica para congelar a extração e impedir destruição de contexto
+
+        try:
+            logger.info("❄️ Congelando o DOM e abortando scripts pendentes...")
+
+            # 1. Para de baixar qualquer nova requisição (corta o peso da rede)
+            # Precisa ser uma função async (não lambda) — o Playwright só dá
+            # await no retorno do handler quando ele é reconhecido como
+            # async def; uma lambda que chama route.abort() sem await deixa
+            # a corotina pendurada e o abort nunca executa de fato (mesmo
+            # padrão async já usado em browser.py, _make_route_handler).
+            async def _abort_tudo(route):
+                await route.abort()
+
+            await page.route("**/*", _abort_tudo)
+
+            # 2. Executa 'window.stop()' no navegador para cancelar o carregamento do React
+            await page.evaluate("window.stop()")
+
+            # 3. Trava qualquer script de tentar redirecionar a URL
+            await page.evaluate("""
+                window.onbeforeunload = function() { return "Bloqueado"; };
+                window.location.replace = function() {};
+                window.location.assign = function() {};
+            """)
+        except Exception as e:
+            logger.warning(f"Aviso ao tentar congelar a página: {e}")
+
         for i, linha in enumerate(linhas_tabela, 1):
             try:
                 html_rows_debug.append(await linha.inner_html())
@@ -197,7 +225,7 @@ async def scrape_hotel_date(context, hotel_url) -> dict:
                         max_pessoas_atual = max_pessoas_linha
 
                 genius = await tem_desconto_genius(linha)
-                preco_inteiro = await extrair_preco(linha)
+                preco_inteiro = await extrair_preco(linha, hotel_id, target_date, id=i)
 
                 politica_cancelamento = await extrair_texto_por_test_id(linha, "cancellation-subtitle")
                 cancelamento_gratis = any(
@@ -210,7 +238,7 @@ async def scrape_hotel_date(context, hotel_url) -> dict:
                 opcao_quarto = {
                     "opcao_id": i,
                     "nome_quarto": quarto_atual,
-                    "quantidade_pessoas": max_pessoas_atual,  # 👈 Usa a variável persistida
+                    "quantidade_pessoas": max_pessoas_atual,  
                     "quantidade_camas": qtd_camas_atual,
                     "tipo_cama": tipo_cama_atual,
                     "opcoes_cama_alternativas": opcoes_cama_atual,

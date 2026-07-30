@@ -66,7 +66,7 @@ async def run_with_concurrency_limit(scan_id, jobs, context, max_concurrent_jobs
             try:
                 hotel_url = build_hotel_url(hotel_id, target_date, checkout_date, qtd_adults, qtd_children, qtd_rooms)
                 offers = await asyncio.wait_for(
-                    scrape_hotel_date(context, hotel_url),
+                    scrape_hotel_date(context, hotel_url, hotel_id, target_date),
                     timeout=90
                 )
                 result_item = {
