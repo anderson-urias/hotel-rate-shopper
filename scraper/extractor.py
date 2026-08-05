@@ -1,8 +1,12 @@
 import re
-import asyncio
 from utils.logger import get_logger
 
 logger = get_logger(__name__)
+
+
+# ----------------------------------------------------------------------
+# FUNÇÕES ASSÍNCRONAS (Ainda dependem do Playwright para navegação/espera)
+# ----------------------------------------------------------------------
 
 async def localizar_tabela_de_quartos(page):
     candidatos_por_nome = [
@@ -28,56 +32,46 @@ async def localizar_tabela_de_quartos(page):
         return None
 
 
-async def extrair_config_camas(rowheader):
+async def tem_indicativo_sem_vaga(page):
     """
-    O Booking usa 3 formatos distintos para descrever camas dentro da
-    célula com role="rowheader" (o <th scope="row"> que dá nome à linha
-    da categoria de quarto):
-
-    1) FIXO: um único <ul class="rt-bed-types"><li class="rt-bed-type">...
-       -> pega o texto direto.
-    2) ESCOLHA DE CAMA ("bed-types-v2" / "Escolha sua cama"): múltiplos
-       <ul class="rt-bed-types"> irmãos, cada um é uma OPÇÃO ALTERNATIVA
-       (ou-ou). Não podem ser concatenados como se fossem simultâneos.
-    3) APARTAMENTO / MULTI-QUARTO: <li class="bedroom_bed_type"> com
-       "Quarto 1:", "Quarto 2:" etc. Aqui cada li é um cômodo DIFERENTE
-       da mesma suíte -> os totais SÃO somados entre si.
-
-    Nota sobre CSS: diferente do resto do script, esta função continua
-    usando seletores de classe (`li.bedroom_bed_type`, `ul.rt-bed-types`,
-    `li.rt-bed-type`). Isso é deliberado: esses <ul>/<li> não têm role ou
-    nome acessível que os diferencie de OUTRAS listas dentro da mesma
-    célula (comodidades do quarto, "Comodidades incluídas" etc. também
-    são role="list"/"listitem"). Sem um atributo ARIA que os distinga,
-    CSS é exatamente o fallback que a própria documentação do Playwright
-    aponta como válido quando não há como amarrar em algo user-facing.
-
-    Retorna (tipo_cama, qtd_camas, opcoes_alternativas)
+    Quando o hotel não tem NENHUM quarto disponível para as datas
+    pesquisadas, o Booking nem chega a renderizar a tabela de quartos
+    (nem role="table" acessível, nem #hprt-table existem no DOM).
     """
+    aviso = page.get_by_text(re.compile(r"Não dispon[ií]vel.*suas datas", re.IGNORECASE))
+    return await aviso.count() > 0
+
+
+# ----------------------------------------------------------------------
+# FUNÇÕES SÍNCRONAS (Processam tags HTML em memória via BeautifulSoup)
+# ----------------------------------------------------------------------
+
+def extrair_config_camas(rowheader):
+    """
+    Retorna (tipo_cama, qtd_camas, opcoes_alternativas) usando métodos do BeautifulSoup.
+    """
+    if not rowheader:
+        return "Não informado", 0, []
+
     # --- Formato 3: apartamento / multi-quarto ---
-    bedrooms = rowheader.locator("li.bedroom_bed_type")
-    qtd_bedrooms = await bedrooms.count()
-    if qtd_bedrooms > 0:
+    bedrooms = rowheader.select("li.bedroom_bed_type")
+    if bedrooms:
         partes = []
         total_camas = 0
-        for idx in range(qtd_bedrooms):
-            texto = " ".join((await bedrooms.nth(idx).inner_text()).split())
+        for bedroom in bedrooms:
+            texto = bedroom.get_text(separator=" ", strip=True)
             partes.append(texto)
-            # conta os números que aparecem DEPOIS do "Quarto N:" para não
-            # capturar o próprio número do quarto
             resto = texto.split(":", 1)[-1]
             total_camas += sum(int(n) for n in re.findall(r"\d+", resto))
         return "; ".join(partes), total_camas, []
 
     # --- Formatos 1 e 2: agrupar por <ul class="rt-bed-types"> ---
-    # cada <ul> = uma configuração; múltiplos <ul> = alternativas (não soma)
-    uls = rowheader.locator("ul.rt-bed-types")
-    qtd_uls = await uls.count()
+    uls = rowheader.select("ul.rt-bed-types")
     opcoes = []
-    for idx in range(qtd_uls):
-        itens = uls.nth(idx).locator("li.rt-bed-type")
-        textos_itens = await itens.all_inner_texts()
-        opcao = ", ".join(t.strip() for t in textos_itens if t.strip())
+    for ul in uls:
+        itens = ul.select("li.rt-bed-type")
+        # Pega o texto de cada <li> e junta com vírgula
+        opcao = ", ".join(item.get_text(strip=True) for item in itens if item.get_text(strip=True))
         if opcao:
             opcoes.append(opcao)
 
@@ -87,118 +81,91 @@ async def extrair_config_camas(rowheader):
         return tipo_cama, qtd_camas, opcoes[1:]
 
     # --- Último fallback: texto bruto do bloco (rede de segurança) ---
-    bloco_bruto = rowheader.locator(".hprt-roomtype-bed, .bed-types-wrapper").first
-    if await bloco_bruto.count() > 0:
-        texto = " ".join((await bloco_bruto.inner_text()).split()).strip()
+    bloco_bruto = rowheader.select_one(".hprt-roomtype-bed, .bed-types-wrapper")
+    if bloco_bruto:
+        texto = bloco_bruto.get_text(separator=" ", strip=True)
         match = re.search(r"(\d+)", texto)
         return texto, (int(match.group(1)) if match else 1), []
 
     return "Não informado", 0, []
 
 
-async def extrair_max_pessoas(elemento):
+def extrair_max_pessoas(elemento):
     """
-    Extrai a quantidade máxima de pessoas lendo todo o texto do nó.
+    Extrai a quantidade máxima de pessoas lendo todo o texto do nó via BeautifulSoup.
     Cobre: "Máx. pessoas: X", "Acomoda: X", "X adultos" ou ícones.
     """
+    if not elemento:
+        return 0
+
     try:
-        texto = await elemento.text_content()
+        texto = elemento.get_text(separator=" ", strip=True)
         if texto:
-            # 1. Regex à prova de falhas (aceita com ou sem dois pontos)
+            # 1. Regex à prova de falhas
             match = re.search(r"(?:Máx\.\s*pessoas|Acomoda)[\s:]*(\d+)", texto, re.IGNORECASE)
             if match:
                 return int(match.group(1))
 
         # 2. Leitura direcionada: Busca APENAS nos nós de ocupação ocultos/visíveis 
-        # (Isso evita ler o nome do quarto "Suíte 5 Adultos" por acidente)
-        node_isolado = elemento.locator(".hprt-roomtype-occupancy-text, .hprt-table-cell-occupancy .bui-u-sr-only").first
-        if await node_isolado.count() > 0:
-            texto_node = await node_isolado.text_content()
+        node_isolado = elemento.select_one(".hprt-roomtype-occupancy-text, .hprt-table-cell-occupancy .bui-u-sr-only")
+        if node_isolado:
+            texto_node = node_isolado.get_text(separator=" ", strip=True)
             match = re.search(r"\d+", texto_node)
             if match:
                 return int(match.group())
 
-        # 3. Fallback visual: Contagem de ícones de pessoas (svg ou tag <i> clássica do Booking)
-        icones = elemento.locator(".hprt-table-cell-occupancy i.bicon-occupancy, .hprt-roomtype-occupancy-info svg, [data-testid='occupancy-icon']")
-        qtd_icones = await icones.count()
-        if qtd_icones > 0:
-            return qtd_icones
+        # 3. Fallback visual: Contagem de ícones de pessoas
+        icones = elemento.select(".hprt-table-cell-occupancy i.bicon-occupancy, .hprt-roomtype-occupancy-info svg, [data-testid='occupancy-icon']")
+        if icones:
+            return len(icones)
 
     except Exception as e:
-        if "context was destroyed" in str(e).lower() or "execution context" in str(e).lower():
-            raise e  # Propaga para o retry da página
-        logger.warning(f"⚠️ Erro ao extrair pessoas: {e}")
+        logger.warning(f"⚠️ Erro ao extrair pessoas (BeautifulSoup): {e}")
         
     return 0
 
 
-async def extrair_preco(linha, hotel_id, target_date, id):
+def extrair_preco(linha, hotel_id, target_date, id):
     """
-    Preço por noite. Fonte primária: o atributo `data-hotel-rounded-price`
-    do <tr> (não é um seletor CSS de estrutura, é um valor de dado já
-    calculado pelo Booking — mais confiável que reconstruir o número a
-    partir do texto formatado). Fallback: o texto acessível da célula de
-    preço ("Preço atual R$ 529" quando há desconto, ou só "Preço R$ 765"
-    quando não há), que substitui a antiga cadeia de classes CSS
-    `.bui-price-display__value, .prco-valign-middle-helper`.
+    Preço por noite. Fonte primária: o atributo `data-hotel-rounded-price`.
+    A remoção do loop de `retry` foi feita pois no BeautifulSoup
+    a destruição de contexto não ocorre (está em memória).
     """
-    max_tentativas = 3
-    for tentativa in range(max_tentativas):
-        try:
-            preco_bruto = await linha.get_attribute("data-hotel-rounded-price")
-            if preco_bruto:
-                logger.info(f"💰 Id:{id} Preço extraído (tentativa {tentativa+1}): {preco_bruto} - Hotel: {hotel_id} - Checkin: {target_date}")
-                return int(preco_bruto)
-            return None
-        except Exception as e:
-            if "context was destroyed" in str(e).lower() and tentativa < max_tentativas - 1:
-                logger.warning(f"♻️ Contexto destruído, aguardando e tentando novamente...")
-                await asyncio.sleep(2)
-                continue
-            raise
-    return None
+    try:
+        preco_bruto = linha.get("data-hotel-rounded-price")
+        if preco_bruto:
+            logger.info(f"💰 Id:{id} Preço extraído: {preco_bruto} - Hotel: {hotel_id} - Checkin: {target_date}")
+            return int(preco_bruto)
+        return None
+    except Exception as e:
+        logger.warning(f"⚠️ Erro ao extrair preco (BeautifulSoup): {e}")
+        return None
 
 
-async def extrair_texto_por_test_id(linha, test_id):
+def extrair_texto_por_test_id(linha, test_id):
     """
-    Política de cancelamento/pagamento via get_by_test_id. O Booking já
-    expõe `data-testid` nesses elementos — não é role/texto puro, mas é a
-    alternativa que a própria documentação do Playwright recomenda logo
-    depois de role/texto/label, e ainda assim bem mais estável que
-    depender da cadeia de classes CSS internas (`.bui-group`, `.tpex-policy`
-    etc.) usada na versão anterior do script.
+    Política de cancelamento/pagamento via atributo `data-testid`.
     """
-    localizador = linha.get_by_test_id(test_id)
-    if await localizador.count() > 0:
-        return " ".join((await localizador.first.inner_text()).split()).strip()
+    localizador = linha.find(attrs={"data-testid": test_id})
+    if localizador:
+        return localizador.get_text(separator=" ", strip=True)
     return "Não informado"
 
 
-async def tem_desconto_genius(linha):
+def tem_desconto_genius(linha):
     """
-    Antes: checava a substring "genius" no HTML bruto da linha inteira
-    (podia bater em classes/atributos que nada têm a ver com o que é
-    exibido). Agora: procura pelo texto "Genius" realmente presente nos
-    nós de texto da linha (badge "Recompensas Genius", "Desconto Genius
-    de X%" etc.) — mais fiel ao que a linha de fato comunica.
+    Procura pelo texto "Genius" (case insensitive) diretamente no texto 
+    da linha, ou no atributo `aria-label` de algum elemento interno.
     """
-    return (await linha.get_by_text(re.compile("genius", re.IGNORECASE)).count() > 0) or (await linha.get_by_label(re.compile("genius", re.IGNORECASE)).count() > 0)
-
-async def tem_indicativo_sem_vaga(page):
-    """
-    Quando o hotel não tem NENHUM quarto disponível para as datas
-    pesquisadas, o Booking nem chega a renderizar a tabela de quartos
-    (nem role="table" acessível, nem #hprt-table existem no DOM) — por
-    isso `localizar_tabela_de_quartos` retorna None nesse cenário. Sem
-    essa checagem, esse caso vira um "erro" genérico e indistinguível de
-    falhas reais (bloqueio anti-bot, mudança de layout etc.).
-
-    O sinal usado aqui é o aviso "Não disponível no nosso site para as
-    suas datas" que o Booking exibe visivelmente ao lado de cada tipo de
-    quarto nesse cenário. Ele também existe no dicionário de traduções
-    embutido em toda página do Booking (dentro de <script>), mas
-    `get_by_text` só bate em texto de fato renderizado no DOM/árvore de
-    acessibilidade — então não há falso positivo em páginas com vaga.
-    """
-    aviso = page.get_by_text(re.compile(r"Não dispon[ií]vel.*suas datas", re.IGNORECASE))
-    return await aviso.count() > 0
+    texto_linha = linha.get_text(separator=" ", strip=True)
+    
+    # 1. Verifica no texto visível
+    if re.search(r"genius", texto_linha, re.IGNORECASE):
+        return True
+        
+    # 2. Verifica por aria-label (ex: badge ou ícone visualmente focado)
+    badge_label = linha.find(attrs={"aria-label": re.compile(r"genius", re.IGNORECASE)})
+    if badge_label:
+        return True
+        
+    return False

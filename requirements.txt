@@ -5,6 +5,8 @@ uvicorn[standard]
 # --- Scraping / automação de navegador ---
 # Versão com patches de stealth (evita padrões de detecção do Playwright puro)
 rebrowser-playwright
+bs4
+lxml
 
 # --- Validação de dados (payloads de entrada/saída da API) ---
 pydantic
