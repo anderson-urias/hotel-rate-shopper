@@ -1,6 +1,6 @@
 from bs4 import BeautifulSoup # <-- NOVO
 from rebrowser_playwright.async_api import async_playwright
-from scraper.extractor import localizar_tabela_de_quartos, tem_indicativo_sem_vaga, extrair_config_camas, extrair_max_pessoas, tem_desconto_genius, extrair_preco, extrair_texto_por_test_id
+from scraper.extractor import localizar_tabela_de_quartos, tem_indicativo_sem_vaga, extrair_config_camas, extrair_max_pessoas, tem_desconto_genius, extrair_preco, extrair_texto_por_test_id, extrair_politica_imposto
 import asyncio
 import random
 from urllib.parse import urlparse
@@ -203,6 +203,7 @@ async def scrape_hotel_date(context, hotel_url, hotel_id=None, target_date=None)
                     if max_pessoas_linha > 0:
                         max_pessoas_atual = max_pessoas_linha
 
+                politica_imposto = extrair_politica_imposto(linha)
                 genius = tem_desconto_genius(linha)
                 preco_inteiro = extrair_preco(linha, hotel_id, target_date, id=i)
 
@@ -226,6 +227,7 @@ async def scrape_hotel_date(context, hotel_url, hotel_id=None, target_date=None)
                     "tem_politica_cancelamento": politica_cancelamento,
                     "cancelamento_gratis": cancelamento_gratis,
                     "politica_pagamento": politica_pagamento,
+                    "politica_imposto": politica_imposto
                 }
 
                 dados_finais.append(opcao_quarto)

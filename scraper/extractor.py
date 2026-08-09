@@ -151,6 +151,34 @@ def extrair_texto_por_test_id(linha, test_id):
         return localizador.get_text(separator=" ", strip=True)
     return "Não informado"
 
+def extrair_politica_imposto(linha):
+    """
+    Texto sobre impostos e taxas exibido abaixo do preço de cada linha
+    (ex: "+R$ 4 em impostos e taxas" ou "Impostos e taxas incluídos").
+
+    Sem role ou data-testid disponível — só a classe
+    .prd-taxes-and-fees-under-price identifica o elemento de forma
+    estável. As demais classes do elemento (ex:
+    "blockuid-23603153_391842695_...") mudam por linha/renderização —
+    são classes próprias, separadas por espaço, então o seletor CSS
+    abaixo não é afetado por elas: bate só em
+    "prd-taxes-and-fees-under-price" independente do resto.
+
+    Retorna o texto tal como o Booking exibe (visível ao usuário),
+    normalizado (sem espaços duplicados) — não deriva valor
+    booleano/numérico a partir de data-cur-stage ou
+    data-excl-charges-raw. Esses atributos continuam disponíveis no
+    HTML caso um dia seja necessário parsear o valor numérico de forma
+    mais estruturada.
+    """
+    elemento = linha.select_one(".prd-taxes-and-fees-under-price")
+    if elemento:
+        texto = elemento.get_text(separator=" ", strip=True)
+        logger.info("Imposto extraido com sucesso.")
+        return " ".join(texto.split())
+
+    logger.debug("⚠️ .prd-taxes-and-fees-under-price não encontrado nesta linha — retornando 'Não informado'")
+    return "Não informado"
 
 def tem_desconto_genius(linha):
     """
