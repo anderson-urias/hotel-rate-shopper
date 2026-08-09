@@ -1,6 +1,7 @@
 from bs4 import BeautifulSoup # <-- NOVO
 from rebrowser_playwright.async_api import async_playwright
-from scraper.extractor import localizar_tabela_de_quartos, tem_indicativo_sem_vaga, extrair_config_camas, extrair_max_pessoas, tem_desconto_genius, extrair_preco, extrair_texto_por_test_id, extrair_politica_imposto
+#from scraper.extractor import localizar_tabela_de_quartos, tem_indicativo_sem_vaga, extrair_config_camas, extrair_max_pessoas, tem_desconto_genius, extrair_preco, extrair_texto_por_test_id, extrair_politica_imposto, extrair_preco_bruto
+import scraper.extractor
 import asyncio
 import random
 from urllib.parse import urlparse
@@ -110,10 +111,10 @@ async def scrape_hotel_date(context, hotel_url, hotel_id=None, target_date=None)
             logger.info(f"ℹ️ Seguiu sem aguardar novo challenge. URL atual: {page.url}")
         
         # Mantém-se assíncrono, interage com a página do Playwright para garantir que o elemento existe
-        tabela = await localizar_tabela_de_quartos(page)
+        tabela = await scraper.extractor.localizar_tabela_de_quartos(page)
 
         if tabela is None:
-            if await tem_indicativo_sem_vaga(page):
+            if await scraper.extractor.tem_indicativo_sem_vaga(page):
                 logger.warning("🚫 Hotel sem disponibilidade para as datas pesquisadas.")
                 return [{"sem_vaga": True}]
             titulo = await page.title()
@@ -188,32 +189,35 @@ async def scrape_hotel_date(context, hotel_url, hotel_id=None, target_date=None)
                             quarto_atual = fallback_nome.get_text(separator=" ", strip=True)
                     
                     # 2. Configuração de Camas (Chamadas agora síncronas)
-                    tipo_cama_atual, qtd_camas_atual, opcoes_cama_atual = extrair_config_camas(rowheader)
+                    tipo_cama_atual, qtd_camas_atual, opcoes_cama_atual = scraper.extractor.extrair_config_camas(rowheader)
 
                     # 3. Ocupação / Max Pessoas 
-                    max_pessoas_extraido = extrair_max_pessoas(rowheader)
+                    max_pessoas_extraido = scraper.extractor.extrair_max_pessoas(rowheader)
 
                     if max_pessoas_extraido == 0:
-                        max_pessoas_extraido = extrair_max_pessoas(linha)
+                        max_pessoas_extraido = scraper.extractor.extrair_max_pessoas(linha)
 
                     if max_pessoas_extraido > 0:
                         max_pessoas_atual = max_pessoas_extraido
                 else:
-                    max_pessoas_linha = extrair_max_pessoas(linha)
+                    max_pessoas_linha = scraper.extractor.extrair_max_pessoas(linha)
                     if max_pessoas_linha > 0:
                         max_pessoas_atual = max_pessoas_linha
 
-                politica_imposto = extrair_politica_imposto(linha)
-                genius = tem_desconto_genius(linha)
-                preco_inteiro = extrair_preco(linha, hotel_id, target_date, id=i)
-
-                politica_cancelamento = extrair_texto_por_test_id(linha, "cancellation-subtitle")
+                politica_imposto = scraper.extractor.extrair_politica_imposto(linha)
+                genius = scraper.extractor.tem_desconto_genius(linha)
+                preco_bruto = scraper.extractor.extrair_preco_bruto(linha, hotel_id, target_date, id=i)
+                preco_inteiro = scraper.extractor.extrair_preco(linha, hotel_id, target_date, id=i)
+                descricao_desconto = scraper.extractor.extrair_descricao_desconto(linha)
+                valor_desconto = scraper.extractor.extrair_valor_desconto(linha)
+                porcentagem_desconto = scraper.extractor.extrair_porcentagem_desconto(linha)
+                politica_cancelamento = scraper.extractor.extrair_texto_por_test_id(linha, "cancellation-subtitle")
                 cancelamento_gratis = any(
                     palavra in politica_cancelamento.lower()
                     for palavra in ["grátis", "sem taxas", "gratuito"]
                 )
 
-                politica_pagamento = extrair_texto_por_test_id(linha, "prepayment-subtitle")
+                politica_pagamento = scraper.extractor.extrair_texto_por_test_id(linha, "prepayment-subtitle")
 
                 opcao_quarto = {
                     "opcao_id": i,
@@ -223,7 +227,11 @@ async def scrape_hotel_date(context, hotel_url, hotel_id=None, target_date=None)
                     "tipo_cama": tipo_cama_atual,
                     "opcoes_cama_alternativas": opcoes_cama_atual,
                     "tem_desconto_genius": genius,
+                    "preco_bruto_se_houver_desconto": preco_bruto,
                     "preco_noite_reais": preco_inteiro,
+                    "descricao_desconto": descricao_desconto,
+                    "valor_desconto": valor_desconto,
+                    "porcentagem_desconto": porcentagem_desconto,
                     "tem_politica_cancelamento": politica_cancelamento,
                     "cancelamento_gratis": cancelamento_gratis,
                     "politica_pagamento": politica_pagamento,

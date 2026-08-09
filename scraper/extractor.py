@@ -1,5 +1,6 @@
 import re
 from utils.logger import get_logger
+import json
 
 logger = get_logger(__name__)
 
@@ -141,6 +142,157 @@ def extrair_preco(linha, hotel_id, target_date, id):
         logger.warning(f"⚠️ Erro ao extrair preco (BeautifulSoup): {e}")
         return None
 
+def extrair_preco_bruto(linha, hotel_id, target_date, id):
+    """
+    Preço original (antes do desconto) — a div com classe
+    .bui-price-display__original, exibida riscada quando há desconto
+    aplicado (Genius ou promocional). Quando NÃO há desconto, essa div
+    simplesmente não existe na linha — não é erro, é o estado normal de
+    uma linha sem desconto, então o retorno é None nesse caso.
+
+    Fonte primária: o atributo `data-strikethrough-value` (ex:
+    "578.12"), valor exato calculado pelo Booking — ao contrário de
+    `data-hotel-rounded-price` (usado em extrair_preco), este NÃO vem
+    arredondado. Arredondamos aqui para manter o mesmo formato inteiro
+    de preco_noite_reais no dict final; se precisão de centavos for
+    necessária no futuro, troque round(...) por manter o float.
+
+    Fallback: texto visível da div (ex: "R$ 1,014"), usado só se o
+    atributo estiver ausente/vazio. Nesse texto a vírgula é separador
+    de milhar (não decimal) — "1,014" representa 1014, não 1.014 — por
+    isso removida antes do parse.
+    """
+    elemento = linha.select_one(".bui-price-display__original")
+    if not elemento:
+        logger.debug(f"ℹ️ Id:{id} Sem preço bruto (sem desconto nesta linha) - Hotel: {hotel_id} - Checkin: {target_date}")
+        return None
+
+    try:
+        valor_bruto = elemento.get("data-strikethrough-value")
+        if valor_bruto:
+            preco_bruto = round(float(valor_bruto))
+            logger.info(f"💰 Id:{id} Preço BRUTO extraído: {preco_bruto} - Hotel: {hotel_id} - Checkin: {target_date}")
+            return preco_bruto
+
+        # Fallback: parse do texto visível
+        texto = " ".join(elemento.get_text(separator=" ", strip=True).split())
+        texto_numerico = re.sub(r"[^\d]", "", texto.replace(",", ""))
+        if texto_numerico:
+            preco_bruto = int(texto_numerico)
+            logger.info(f"💰 Id:{id} Preço BRUTO extraído (fallback texto): {preco_bruto} - Hotel: {hotel_id} - Checkin: {target_date}")
+            return preco_bruto
+
+        return None
+    except Exception as e:
+        logger.warning(f"⚠️ Id:{id} Erro ao extrair preço bruto: {e}")
+        return None
+
+def extrair_descricao_desconto(linha):
+    """
+    Descrição do(s) desconto(s) aplicados à linha (ex: "Early Booker
+    Deal"), lida do atributo `data-deals` do elemento
+    [data-component="deals-container"].
+
+    `data-deals` é uma lista JSON (o Booking pode aplicar mais de um
+    desconto simultâneo à mesma linha) — cada item tem um campo
+    `b_copy` com o nome exibido do desconto. Quando há mais de um,
+    concatena com "; ".
+
+    BeautifulSoup já desfaz o escape HTML (&quot; -> ") ao ler o
+    atributo via .get(...), então o valor já é JSON válido sem
+    unescape manual.
+    """
+    container = linha.select_one('[data-component="deals-container"]')
+    if not container:
+        return "Não informado"
+
+    raw = container.get("data-deals")
+    if not raw:
+        return "Não informado"
+
+    try:
+        deals = json.loads(raw)
+    except (json.JSONDecodeError, TypeError):
+        logger.warning("⚠️ Falha ao parsear data-deals como JSON (descrição)")
+        return "Não informado"
+
+    nomes = [d.get("b_copy") for d in deals if d.get("b_copy")]
+    return "; ".join(nomes) if nomes else "Não informado"
+
+
+def extrair_valor_desconto(linha):
+    """
+    Valor total do(s) desconto(s) em reais (soma, se houver mais de um
+    na lista data-deals), a partir de `b_raw_value_user_currency` —
+    valor exato, não arredondado. Existe também
+    `b_raw_value_user_currency_rounded` no mesmo JSON, mas foi
+    deliberadamente ignorado aqui pelo mesmo motivo de
+    extrair_preco_bruto: preferir o valor exato quando disponível.
+
+    Retorna None se não houver desconto nessa linha — mesmo padrão das
+    outras funções para "não se aplica aqui" não virar erro.
+    """
+    container = linha.select_one('[data-component="deals-container"]')
+    if not container:
+        return None
+
+    raw = container.get("data-deals")
+    if not raw:
+        return None
+
+    try:
+        deals = json.loads(raw)
+    except (json.JSONDecodeError, TypeError):
+        logger.warning("⚠️ Falha ao parsear data-deals como JSON (valor)")
+        return None
+
+    valores = [
+        d.get("b_raw_value_user_currency")
+        for d in deals
+        if d.get("b_raw_value_user_currency") is not None
+    ]
+    if not valores:
+        return None
+
+    return round(sum(valores), 2)
+
+
+def extrair_porcentagem_desconto(linha):
+    """
+    Porcentagem do desconto, CALCULADA a partir de dois valores já
+    presentes na linha — não lida do badge "10% off" (esse vem de
+    data-deals-other, é cosmético/arredondado e pode divergir do
+    cálculo real por conta do arredondamento do Booking).
+
+    Fórmula: valor_desconto_reais / preco_bruto_reais, onde:
+    - preco_bruto_reais vem de data-strikethrough-value (mesmo
+      atributo usado em extrair_preco_bruto)
+    - valor_desconto_reais vem de extrair_valor_desconto(linha)
+
+    Retorna None se não houver desconto ou se o preço bruto não puder
+    ser lido — sem preço bruto não há base para calcular porcentagem.
+    """
+    valor_desconto = extrair_valor_desconto(linha)
+    if valor_desconto is None:
+        return None
+
+    elemento_bruto = linha.select_one(".bui-price-display__original")
+    if not elemento_bruto:
+        return None
+
+    preco_bruto_raw = elemento_bruto.get("data-strikethrough-value")
+    if not preco_bruto_raw:
+        return None
+
+    try:
+        preco_bruto = float(preco_bruto_raw)
+    except (TypeError, ValueError):
+        return None
+
+    if preco_bruto == 0:
+        return None
+
+    return round((valor_desconto / preco_bruto), 2)
 
 def extrair_texto_por_test_id(linha, test_id):
     """
