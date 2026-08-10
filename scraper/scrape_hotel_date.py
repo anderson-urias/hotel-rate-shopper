@@ -219,6 +219,8 @@ async def scrape_hotel_date(context, hotel_url, hotel_id=None, target_date=None)
 
                 politica_pagamento = scraper.extractor.extrair_texto_por_test_id(linha, "prepayment-subtitle")
 
+                condicoes_pensao = scraper.extractor.extrair_condicoes_pensao(linha)
+
                 opcao_quarto = {
                     "opcao_id": i,
                     "nome_quarto": quarto_atual,
@@ -235,7 +237,8 @@ async def scrape_hotel_date(context, hotel_url, hotel_id=None, target_date=None)
                     "tem_politica_cancelamento": politica_cancelamento,
                     "cancelamento_gratis": cancelamento_gratis,
                     "politica_pagamento": politica_pagamento,
-                    "politica_imposto": politica_imposto
+                    "politica_imposto": politica_imposto,
+                    "condicoes_pensao": condicoes_pensao
                 }
 
                 dados_finais.append(opcao_quarto)

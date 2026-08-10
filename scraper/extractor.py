@@ -332,6 +332,47 @@ def extrair_politica_imposto(linha):
     logger.debug("⚠️ .prd-taxes-and-fees-under-price não encontrado nesta linha — retornando 'Não informado'")
     return "Não informado"
 
+def extrair_condicoes_pensao(linha):
+    """
+    Condições de pensão da linha (café da manhã, almoço e/ou jantar
+    inclusos), lidas dos <li class="bui-list__item ..."> dentro do
+    bloco de comodidades da linha.
+
+    O Booking usa pelo menos dois formatos observados para esse <li>:
+      1. Com `data-testid="rt-rate-breakfast-included"`, texto
+         quebrado em spans aninhados (ex.: qualificação do café da
+         manhã em destaque + " incluído" como texto solto ao lado)
+      2. Sem data-testid, texto único cobrindo mais de uma refeição
+         (ex.: "Café da manhã e jantar incluídos")
+
+    Em vez de mapear cada data-testid individualmente (podem existir
+    variações para meia-pensão/pensão completa ainda não vistas), a
+    função varre todos os <li class="bui-list__item"> da linha e
+    filtra pelas palavras-chave de refeição — retornando o texto
+    exatamente como o Booking exibe (sem reescrever/normalizar o
+    conteúdo). Se houver mais de um <li> relevante (ex.: café da manhã
+    e jantar em itens separados), concatena com "; ".
+    """
+    palavras_chave = (
+        "café da manhã", "cafe da manha",
+        "almoço", "almoco",
+        "jantar",
+        "pensão", "pensao",
+    )
+
+    itens_relevantes = []
+    for li in linha.select("li.bui-list__item"):
+        texto = " ".join(li.get_text(separator=" ", strip=True).split())
+        if not texto:
+            continue
+        if any(palavra in texto.lower() for palavra in palavras_chave):
+            itens_relevantes.append(texto)
+
+    if not itens_relevantes:
+        return "Não informado"
+
+    return "; ".join(itens_relevantes)
+
 def tem_desconto_genius(linha):
     """
     Procura pelo texto "Genius" (case insensitive) diretamente no texto 
